@@ -39,8 +39,10 @@ Inputs (X,Y in canvas pixels, 0-79; 40,40 if left out):
   drag X,Y TO               a finger down at X,Y and, 20 ms on, moved to
                             X,TO, still down: what the alarm editor's time
                             follows (press moves it on, lift ends it)
-  blip [MS]                 the touch controller reports the finger lifted,
-                            but it's back MS ms later (10 if left out)
+  blip [MS [X,Y]]           the touch controller reports the finger lifted,
+                            but it's back MS ms later (10 if left out), at
+                            X,Y if given (as it cuts a slide; not on a dev
+                            kit)
 The phone:
   gb LINE                    a line as Gadgetbridge sends it, through the
                              firmware's parser, e.g.
@@ -247,7 +249,12 @@ pub fn execute(watch: &mut Watch, line: &str, output: &Output) -> Result<Next, S
             watch.finger_at(x * 3 + 1, to * 3 + 1);
         }
         "lift" => watch.lift(),
-        "blip" => watch.blip(arg(0).map_or(Ok(10), number)?),
+        "blip" => {
+            let ms = arg(0).map_or(Ok(10), number)?;
+            // The middle of the canvas pixel, as `press` has it.
+            let to = arg(1).map(point).transpose()?;
+            watch.blip(ms, to.map(|(x, y)| (x * 3 + 1, y * 3 + 1)));
+        }
 
         // ======================================================================
         // The phone

@@ -122,9 +122,11 @@ tap                               # snooze
   0.1 s apart, quicker than two over a dev kit's probe), or a finger:
   `press X,Y` (again to move it), `lift`, `drag X,Y TO` (down at X,Y
   and moved to X,TO 20 ms on, still down, before it can be a long press:
-  what the alarm editor's time follows), and `blip [MS]`: the touch
+  what the alarm editor's time follows), and `blip [MS [X,Y]]`: the touch
   controller reporting it lifted, and back MS ms later (10 if left out),
-  as it does mid-hold (within 30 ms, the same touch).
+  as it does mid-hold (within 30 ms, the same touch), at X,Y if given,
+  as it does to a finger sliding (the same touch if the finger had
+  moved and that's within 56 panel pixels; not on a dev kit).
 - **The phone:** `gb` (see below), `connect`, `time`, `location`,
   `notify`, `call`, `music`, `find`, `phone-alarms`, `nav`, `unpaired`,
   `passkey`, `update`, `slots full` (both Bluetooth connections in use,

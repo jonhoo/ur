@@ -535,6 +535,36 @@ fn the_editors_drags_go_by_what_they_change() {
     );
 }
 
+/// A finger dragging the hours down over the alarm's switch (a timer's
+/// START), which the touch controller cuts on the way: it reports a
+/// lift, and the finger 33 panel pixels further on 10 ms later, as the
+/// sealed watch's did to a slide. Still the one drag, which goes on to
+/// where the finger ends up, and not a tap on the switch it was over
+/// when it came back (which is what switched the wearer's timer on).
+#[test]
+fn a_drag_the_touch_controller_cut_goes_on_and_taps_nothing() {
+    let (_, log) = in_the_editor(
+        "editor-drag-cut",
+        "# Down 75 panel pixels: 18 canvas pixels past the slack, 3 hours.
+         press 20,30
+press 20,55
+         # Cut, and back over the switch: 29 canvas pixels, 4 hours.
+         blip 10 20,66
+         # 6 panel pixels on: under a tap's drift, from there.
+         press 20,68
+lift
+settings
+",
+    );
+    assert!(log.contains("drag by 18 at (20,30)"), "{log}");
+    assert!(log.contains("drag by 29 at (20,30)"), "{log}");
+    assert!(log.contains("drag by 31 at (20,30)"), "{log}");
+    // The one tap is the one that opened the editor.
+    assert_eq!(log.matches("input: tap at").count(), 1, "{log}");
+    // 31 canvas pixels down: five hours back, and still off.
+    assert_eq!(stored_alarms(&log), ["02:00 off, 07:30 off"], "{log}");
+}
+
 /// A swipe is still worth a step, as it was before the time followed the
 /// finger: one too short for its drag to move the time (a flick), and one
 /// that comes as a gesture, with no finger to follow (the dev kit's

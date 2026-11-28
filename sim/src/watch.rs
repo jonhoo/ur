@@ -396,15 +396,18 @@ impl Watch {
 
     /// The touch controller reports the finger lifted, though it's still
     /// down, and pressed again where it was `ms` later, as the sealed
-    /// watch's did every few hundred ms of a hold: the same touch, if
-    /// soon enough (see [`crate::gesture::REJOIN_WINDOW`]); otherwise,
-    /// as on the watch, the touch ends as of the lift, and another
-    /// begins.
-    pub fn blip(&mut self, ms: u64) {
+    /// watch's did every few hundred ms of a hold; or pressed again at
+    /// `to` (in panel pixels), as it did to a finger sliding. The same
+    /// touch, if soon and near enough (see
+    /// [`crate::gesture::REJOIN_WINDOW`], and
+    /// [`crate::gesture::SLIDE_REJOIN_DISTANCE`] for a finger that has
+    /// moved); otherwise, as on the watch, the touch ends as of the
+    /// lift, and another begins.
+    pub fn blip(&mut self, ms: u64, to: Option<(i32, i32)>) {
         let Some(finger) = &mut self.finger else {
             return;
         };
-        let at = finger.last;
+        let at = to.unwrap_or(finger.last);
         finger.lift();
         self.advance(Duration::from_millis(ms));
         self.finger_at(at.0, at.1);

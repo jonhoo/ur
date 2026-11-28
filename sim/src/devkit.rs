@@ -861,6 +861,11 @@ impl<'a> Follower<'a> {
                     ms.parse::<u8>()
                         .map_err(|_| format!("blip: {ms} ms? (at most 255 on a dev kit)"))
                 })?;
+                // The dev kit's injected finger only comes back where
+                // it lifted.
+                if arg(1).is_some() {
+                    return Err("blip: a dev kit's finger comes back where it was".into());
+                }
                 self.inject(24, ms, 0, 0)?;
             }
             "notify" => {
