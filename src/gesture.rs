@@ -36,6 +36,10 @@
 //! ends the touch once [`REJOIN_WINDOW`] has passed without the finger
 //! coming back near where it lifted ([`REJOIN_DISTANCE`]); if it does,
 //! the touch goes on as if it had never lifted (see [`Tracking::lift`]).
+//! A finger on its way to a swipe is cut the same way, but comes back
+//! further off, so for it near is further ([`SLIDE_REJOIN_DISTANCE`]):
+//! the rest of a slide isn't a touch of its own, to tap whatever the
+//! finger was over by then, or swipe a second time.
 //!
 //! Hardware-free, so it runs in host tests (`host-tests/gesture`).
 
@@ -84,12 +88,52 @@ pub const HOLD_LIMIT: Duration = Duration::from_secs(60);
 /// same.
 pub const REJOIN_WINDOW: Duration = Duration::from_millis(30);
 /// How near, in panel pixels, where a touch lifted a press within
-/// [`REJOIN_WINDOW`] must be to continue it (either way): a tap's
+/// [`REJOIN_WINDOW`] must be to continue it (either way), for a touch
+/// that has stayed within a tap's tolerance of where it started: that
 /// tolerance, [`SWIPE_DISTANCE`]. The chopped holds in the field logs
 /// went on exactly where they lifted, or a pixel off; a press further
 /// than a tap drifts, that soon, isn't the same finger come back, but
 /// something else touching (a second finger, a sleeve), so a new touch.
+/// (For a touch that has gone further, see [`SLIDE_REJOIN_DISTANCE`].)
 pub const REJOIN_DISTANCE: i32 = SWIPE_DISTANCE;
+/// [`REJOIN_DISTANCE`] for a touch that has moved past a tap's tolerance
+/// (one on its way to a swipe, or dragging the alarm editor's time): it
+/// comes back further from where it lifted than a finger held still
+/// does.
+///
+/// The sealed watch's field logs (up to 0.12.2: 661 touches, 189 of
+/// which moved) have five moving touches cut in two by the controller:
+/// the second piece starting 11 ms after the first lifted (21 ms, for
+/// one), and 21, 23, 26, 26 and 38 px from where it lifted. Each piece
+/// was then a touch of its own: a swipe that scrolled a notification a
+/// second time (0.12.0, uptime 24612.8), or a tap where the finger had
+/// got to (25678.5), as the wearer met it: a finger dragging the alarm
+/// editor's time down across START started the timer. The jump isn't
+/// the finger's travel: one was going 27 px in 1.3 s, and three of the
+/// five came back behind where they had lifted, not ahead. It's the
+/// position the controller reports that differs either side of such a
+/// lift. (One touch, of 3.5 s, was cut three times, twice with a jump of
+/// 47 px: once from a piece that hadn't moved, which stays cut.)
+///
+/// What isn't the finger come back, in the same logs: past those 47 px,
+/// the nearest touch to start within [`REJOIN_WINDOW`] of another's lift
+/// was 68 px from it, then 70, and the rest 115 or more (a sleeve, or a
+/// second finger: most at the panel's edges). So 56: half as far again
+/// as the furthest a moving touch was cut, past the 47, and short of
+/// the 68.
+///
+/// A longer wait for a moving touch wouldn't do more. After the 21 ms,
+/// the soonest touch to start this near a moving one's lift was 50 ms
+/// after it, and the next 99 ms: longer than the wearer's quickest
+/// double tap takes (see [`REJOIN_WINDOW`]), so no wait tells those from
+/// a touch that was meant, and every swipe would be that much later.
+///
+/// It costs what [`REJOIN_DISTANCE`] is there for: something else
+/// landing within these 56 px of where a swipe lifted, inside the 30 ms,
+/// becomes the swipe's end. No finger lifts and lands again that fast,
+/// and the swipe is then only longer, or another way; without it, the
+/// cut-off rest of a slide presses buttons.
+pub const SLIDE_REJOIN_DISTANCE: i32 = 56;
 
 /// How far a finger moves from where it started, in panel pixels, before
 /// a [`Gesture::Drag`] says it has: a tap's tolerance. A drag counts from
@@ -221,18 +265,28 @@ impl Tracking {
 
     /// The finger is (still, or again) at `at`: whether that's this
     /// touch. Not if it lifted, and `at` is too late or too far for the
-    /// finger to have come back (see [`REJOIN_WINDOW`] and
-    /// [`REJOIN_DISTANCE`]): this touch is over then, as of its lift
-    /// ([`Tracking::lifted`]), and `at` starts another.
+    /// finger to have come back (see [`REJOIN_WINDOW`], and
+    /// [`REJOIN_DISTANCE`] or, for a touch that has moved,
+    /// [`SLIDE_REJOIN_DISTANCE`]): this touch is over then, as of its
+    /// lift ([`Tracking::lifted`]), and `at` starts another.
     pub fn pressed(&mut self, at: (i32, i32)) -> bool {
         if let Some(lifted_at) = self.lifted_at {
             let (dx, dy) = (at.0 - self.last.0, at.1 - self.last.1);
-            if lifted_at.elapsed() > REJOIN_WINDOW || dx.abs().max(dy.abs()) >= REJOIN_DISTANCE {
+            // `moved`, not how far from its start the touch is now: a
+            // finger dragging the editor's time back to where it began
+            // is cut like any other that slides.
+            let reach = if self.moved {
+                SLIDE_REJOIN_DISTANCE
+            } else {
+                REJOIN_DISTANCE
+            };
+            if lifted_at.elapsed() > REJOIN_WINDOW || dx.abs().max(dy.abs()) >= reach {
                 return false;
             }
-            // As if it had never lifted: the same start, its time down
-            // counting on from the press, and its long press (if not
-            // yet reported) still due then.
+            // As if it had never lifted: the same start (so a swipe is
+            // still measured, and a drag still counted, from there),
+            // its time down counting on from the press, and its long
+            // press (if not yet reported) still due then.
             self.lifted_at = None;
             self.rejoined = self.rejoined.saturating_add(1);
         }

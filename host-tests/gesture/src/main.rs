@@ -537,6 +537,234 @@ mod tests {
         assert_eq!(swipe.lifted().0.gesture, Gesture::SwipeRight);
     }
 
+    /// A finger down at `from` that slides to `to` and lifts there after
+    /// `ms`, with its reports every 10 ms, as the controller sends them.
+    /// It gets there steadily over its first 200 ms (or all of `ms`, if
+    /// less) and stays: the field logs have only where a touch started
+    /// and ended, and a touch they call a swipe was past a tap's drift
+    /// before a long press was due.
+    fn slide(from: (i32, i32), to: (i32, i32), ms: u64) -> Vec<(u64, Report)> {
+        let steps = (ms.min(200) / 10).max(1) as i32;
+        let mut reports = vec![(0, Report::At(from.0, from.1))];
+        reports.extend((1..=ms / 10).map(|step| {
+            let step = (step as i32).min(steps);
+            let along = |from: i32, to: i32| from + (to - from) * step / steps;
+            (10, Report::At(along(from.0, to.0), along(from.1, to.1)))
+        }));
+        // Too brief for a second report: its lift says where it got to.
+        if ms < 10 {
+            reports.push((ms, Report::At(to.0, to.1)));
+            reports.push((0, Report::Lifted));
+        } else {
+            reports.push((ms % 10, Report::Lifted));
+        }
+        reports
+    }
+
+    /// A `slide`, as a field log has a touch: how long after the touch
+    /// before lifted it started, from where to where, and how long it
+    /// was down.
+    type Logged = (u64, (i32, i32), (i32, i32), u64);
+
+    /// Slides (see `slide`), one after another: what the controller
+    /// makes of one slide it cuts, or two touches, by how far apart they
+    /// are.
+    fn slides(pieces: &[Logged]) -> Vec<(u64, Report)> {
+        let mut reports = Vec::new();
+        for &(gap, from, to, ms) in pieces {
+            let mut piece = slide(from, to, ms);
+            piece[0].0 = gap;
+            reports.extend(piece);
+        }
+        reports
+    }
+
+    /// What was sent: each touch's gesture, where it started (in canvas
+    /// pixels), and how long it was down.
+    fn touches(sent: &[Touch]) -> Vec<(Gesture, (i32, i32), u16)> {
+        sent.iter()
+            .map(|touch| (touch.gesture, (touch.x, touch.y), touch.held_ms))
+            .collect()
+    }
+
+    /// The sealed watch's slides that the controller cut in two (0.12.0's
+    /// and 0.12.2's field logs), each piece as logged: the second
+    /// started 11 ms after the first lifted, 23–38 px from there, ahead
+    /// of the finger or behind it. Each is one touch, from where the
+    /// first piece started to where the last ended, down from the first
+    /// press to the last lift.
+    #[test]
+    fn a_slide_the_controller_cut_is_one_touch() {
+        let _clock = clock();
+        // 0.12.0, uptime 24612.818: a slow slide down a notification,
+        // which scrolled it twice (the second piece from 26 px ahead).
+        let scroll = slides(&[
+            (0, (105, 49), (104, 76), 1285),
+            (11, (104, 102), (106, 148), 2733),
+        ]);
+        assert_eq!(
+            touches(&drive(&scroll)),
+            [(Gesture::SwipeDown, (35, 16), 1285 + 11 + 2733)]
+        );
+        // 0.12.0, uptime 25678.533: the second piece, from 38 px behind
+        // where the first lifted, was a tap there, which the UI acted
+        // on. As one touch it ends 21 px above where it started.
+        let tapped = slides(&[
+            (0, (87, 171), (90, 204), 544),
+            (11, (90, 166), (94, 150), 1410),
+        ]);
+        assert_eq!(
+            touches(&drive(&tapped)),
+            [(Gesture::SwipeUp, (29, 57), 544 + 11 + 1410)]
+        );
+        // 0.12.0, uptime 86849.396: a quick swipe up, and its last 21 px
+        // as a second one.
+        let twice = slides(&[
+            (0, (107, 238), (109, 160), 146),
+            (11, (109, 137), (109, 116), 37),
+        ]);
+        assert_eq!(
+            touches(&drive(&twice)),
+            [(Gesture::SwipeUp, (35, 79), 146 + 11 + 37)]
+        );
+        // 0.12.2, uptime 155618.287: down the screen and back up, cut
+        // where it turned (26 px behind): a swipe down, then one up.
+        let turned = slides(&[
+            (0, (126, 45), (123, 170), 2266),
+            (11, (124, 144), (116, 21), 756),
+        ]);
+        assert_eq!(
+            touches(&drive(&turned)),
+            [(Gesture::SwipeUp, (42, 15), 2266 + 11 + 756)]
+        );
+    }
+
+    /// What follows a slide and isn't the rest of it, as the same logs
+    /// have it: still a touch of its own.
+    #[test]
+    fn a_touch_after_a_slide_is_its_own_if_late_or_far() {
+        let _clock = clock();
+        // 0.12.0, uptime 26020.291, in the alarm editor: a drag down the
+        // panel's left edge, and a touch 19 px back up it, but 50 ms
+        // after the lift. Longer than a quick double tap leaves, so a
+        // touch of its own.
+        let late = slides(&[(0, (1, 48), (1, 172), 194), (50, (1, 153), (1, 145), 135)]);
+        assert_eq!(
+            touches(&drive(&late)),
+            [
+                (Gesture::SwipeDown, (0, 16), 194),
+                (Gesture::Tap, (0, 51), 135)
+            ]
+        );
+        // 0.12.0, uptime 86849.026: something else on the panel, 124 px
+        // from where a swipe lifted, 30 ms after it.
+        let far = slides(&[
+            (0, (221, 93), (220, 116), 116),
+            (30, (96, 21), (96, 21), 18),
+        ]);
+        assert_eq!(
+            touches(&drive(&far)),
+            [
+                (Gesture::SwipeDown, (73, 31), 116),
+                (Gesture::Tap, (32, 7), 18)
+            ]
+        );
+        // The nearest such in the logs, 68 px off 20 ms after a lift
+        // (0.12.2, uptime 78188.748, after a tap): were it after a
+        // swipe, it would still be too far to be the swipe's finger.
+        const { assert!(SLIDE_REJOIN_DISTANCE <= 68) };
+        let near = slides(&[
+            (0, (238, 100), (238, 141), 77),
+            (20, (232, 209), (232, 210), 67),
+        ]);
+        assert_eq!(
+            touches(&drive(&near)),
+            [
+                (Gesture::SwipeDown, (79, 33), 77),
+                (Gesture::Tap, (77, 69), 67)
+            ]
+        );
+    }
+
+    /// A touch that hasn't moved is cut as before: what presses further
+    /// than a tap drifts from where it lifted isn't its finger.
+    #[test]
+    fn only_a_touch_that_moved_comes_back_from_further() {
+        let _clock = clock();
+        const { assert!(REJOIN_DISTANCE < SLIDE_REJOIN_DISTANCE) };
+        let far = (120, 120 + SLIDE_REJOIN_DISTANCE - 1);
+        let mut still = Tracking::new((120, 120));
+        wait(50);
+        still.lift();
+        wait(10);
+        assert!(!still.pressed(far));
+        // One that went as far as a swipe does, even if it's back where
+        // it started when it's cut: on its way somewhere.
+        let mut back = Tracking::new((120, 120));
+        wait(50);
+        back.moved_to((120, 120 + SWIPE_DISTANCE));
+        back.moved_to((120, 120));
+        back.lift();
+        wait(10);
+        assert!(back.pressed(far));
+        assert_eq!((back.start, back.last, back.rejoined), ((120, 120), far, 1));
+        // But no further, either way, and no later.
+        for (at, ms, same) in [
+            ((120, 120 + SLIDE_REJOIN_DISTANCE), 10, false),
+            ((120 - SLIDE_REJOIN_DISTANCE, 120), 10, false),
+            ((120 - SLIDE_REJOIN_DISTANCE + 1, 120), 10, true),
+            (far, REJOIN_WINDOW.as_millis(), true),
+            (far, REJOIN_WINDOW.as_millis() + 1, false),
+        ] {
+            let mut moved = Tracking::new((120, 120));
+            moved.moved_to((120, 120 + SWIPE_DISTANCE));
+            moved.moved_to((120, 120));
+            moved.lift();
+            wait(ms);
+            assert_eq!(moved.pressed(at), same, "{at:?} after {ms} ms");
+        }
+    }
+
+    /// A drag goes on across a cut, counted from where the touch started
+    /// (not from where its second piece did), so the editor's time
+    /// neither jumps nor starts over: the finger dragging the hours down
+    /// over START, cut 33 px short of where it's next seen.
+    #[test]
+    fn a_drag_goes_on_from_its_start_when_the_finger_comes_back() {
+        let _clock = clock();
+        let mut tracking = Tracking::new((61, 91));
+        wait(100);
+        tracking.moved_to((61, 166));
+        assert_eq!(
+            dragged(&mut tracking),
+            Some((166 - 91 - DRAG_SLACK) as i8 / 3)
+        );
+        tracking.lift();
+        // Lifted, the drag is where it was: nothing new to say.
+        assert_eq!(dragged(&mut tracking), None);
+        wait(11);
+        assert!(tracking.pressed((61, 199)));
+        assert_eq!(
+            dragged(&mut tracking),
+            Some((199 - 91 - DRAG_SLACK) as i8 / 3)
+        );
+        wait(50);
+        tracking.moved_to((61, 205));
+        tracking.lift();
+        assert_eq!(
+            dragged(&mut tracking),
+            Some((205 - 91 - DRAG_SLACK) as i8 / 3)
+        );
+        wait(REJOIN_WINDOW.as_millis());
+        let (swipe, release) = tracking.lifted();
+        assert_eq!(
+            (swipe.gesture, (swipe.x, swipe.y), swipe.held_ms),
+            (Gesture::SwipeDown, (20, 30), 161)
+        );
+        assert!(release.is_none());
+        assert_eq!(tracking.drags, 3);
+    }
+
     /// While lifted, the finger isn't held: no long press is due. If it
     /// comes back past the time, it's due at once, from the first press.
     #[test]
@@ -805,6 +1033,68 @@ mod proofs {
         assert!((by > 0) == (dy > 0));
         kani::cover!(by < 0, "upwards");
         kani::cover!(past % 3 != 0, "part of a pixel past the slack, left out");
+    }
+
+    /// A touch that lifted, wherever it started and had got to, and
+    /// whatever presses next, whenever: that's the same touch exactly
+    /// when it's within [`REJOIN_WINDOW`] of the lift and near where the
+    /// finger lifted, and near is [`SLIDE_REJOIN_DISTANCE`] exactly for
+    /// a touch that had strayed as far as a swipe ([`REJOIN_DISTANCE`]
+    /// for one that hadn't).
+    ///
+    /// The touch then goes on as if it had never lifted: from the same
+    /// start, at the press, no longer waiting to be over, and with its
+    /// drag (if it says one) counted from that start, as
+    /// `a_drag_fits_and_counts_from_the_slack` has it for a touch never
+    /// cut. Otherwise it's left as it lifted, still due to be over.
+    #[kani::proof]
+    #[kani::stub(Instant::now, now)]
+    #[kani::unwind(3)]
+    fn a_lifted_touch_goes_on_only_for_its_finger_come_back() {
+        let (start, lifted, at) = (any_position(), any_position(), any_position());
+        let mut tracking = Tracking::new(start);
+        wait_any();
+        tracking.moved_to(lifted);
+        tracking.lift();
+        let over = tracking.over_at();
+        assert!(over.is_some());
+        let waited = wait_any();
+
+        let (dx, dy) = (at.0 - lifted.0, at.1 - lifted.1);
+        let slid = strayed(start, lifted);
+        let reach = if slid {
+            SLIDE_REJOIN_DISTANCE
+        } else {
+            REJOIN_DISTANCE
+        };
+        let near = -reach < dx && dx < reach && -reach < dy && dy < reach;
+        let soon = waited <= REJOIN_WINDOW.as_ticks();
+        let same = tracking.pressed(at);
+        assert_eq!(same, soon && near);
+        assert_eq!(tracking.start, start);
+        if same {
+            assert_eq!(tracking.last, at);
+            assert_eq!(tracking.over_at(), None);
+            assert_eq!(tracking.rejoined, 1);
+            if let Some(drag) = tracking.drag() {
+                let Gesture::Drag(by) = drag.gesture else {
+                    panic!("a drag that isn't one");
+                };
+                let down = at.1 - start.1;
+                assert!(i32::from(by).abs() == (down.abs() - DRAG_SLACK) / 3);
+                assert!((by > 0) == (down > 0));
+                assert_eq!((drag.x, drag.y), (start.0 / 3, start.1 / 3));
+            }
+        } else {
+            assert_eq!(tracking.last, lifted);
+            assert_eq!(tracking.over_at(), over);
+            assert_eq!(tracking.rejoined, 0);
+        }
+        let far = dx >= REJOIN_DISTANCE || dy >= REJOIN_DISTANCE;
+        kani::cover!(same && slid && far, "a slide, come back from further");
+        kani::cover!(!same && !slid && soon && far, "too far for a still one");
+        kani::cover!(!same && slid && soon, "too far even for a slide");
+        kani::cover!(!same && near, "too late");
     }
 
     /// Every long press gets exactly one release, and nothing else does:
