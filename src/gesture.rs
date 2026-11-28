@@ -127,6 +127,8 @@ pub const REJOIN_DISTANCE: i32 = SWIPE_DISTANCE;
 /// after it, and the next 99 ms: longer than the wearer's quickest
 /// double tap takes (see [`REJOIN_WINDOW`]), so no wait tells those from
 /// a touch that was meant, and every swipe would be that much later.
+/// (The alarm editor, where a stray tap costs most, ignores one that
+/// soon after a drag: see `ui::DRAG_SKIP_MS`.)
 ///
 /// It costs what [`REJOIN_DISTANCE`] is there for: something else
 /// landing within these 56 px of where a swipe lifted, inside the 30 ms,

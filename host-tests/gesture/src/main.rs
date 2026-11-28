@@ -647,7 +647,8 @@ mod tests {
         // 0.12.0, uptime 26020.291, in the alarm editor: a drag down the
         // panel's left edge, and a touch 19 px back up it, but 50 ms
         // after the lift. Longer than a quick double tap leaves, so a
-        // touch of its own.
+        // touch of its own (which the editor ignores, as a tap that soon
+        // after a drag: `ui::DRAG_SKIP_MS`).
         let late = slides(&[(0, (1, 48), (1, 172), 194), (50, (1, 153), (1, 145), 135)]);
         assert_eq!(
             touches(&drive(&late)),

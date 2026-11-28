@@ -517,6 +517,37 @@ const DRAG_HOUR: i32 = 6;
 /// is reach: a minute further off than a drag goes takes a second drag,
 /// or a swipe's steps first ([`ALARM_MINUTES`] at a time for an alarm).
 const DRAG_MINUTE: i32 = 3;
+/// How soon after a drag's finger lifted a touch can start, in
+/// milliseconds, and still be that finger: if it's a tap, the editor
+/// ignores it.
+///
+/// The touch task joins a slide the controller cut, if the finger is
+/// reported again in time (see `gesture::SLIDE_REJOIN_DISTANCE`), but
+/// only within `gesture::REJOIN_WINDOW`, 30 ms: any longer could be a
+/// touch that was meant. A finger also leaves the glass for longer than
+/// that mid-slide (pressing lightly, it skips), and what's left of the
+/// slide after, if short, is a tap where the finger is by then: over
+/// the editor's buttons, at the bottom of a drag down, that switches
+/// the alarm or starts the timer. Of the 25 drags in the sealed watch's
+/// field logs (0.12.0 to 0.12.2), one was followed like that, by a tap
+/// 50 ms after its lift and 19 px back up from it (0.12.0, uptime
+/// 26020.3; it missed the buttons). The same logs' other moving touches
+/// have three more such tails near where they lifted, 99–143 ms after
+/// (one going on the same way), and then touches that look meant: a
+/// second drag as soon as 179 ms after the first, which this leaves be
+/// (it's no tap), and the soonest tap after a drag otherwise 644 ms.
+/// So 200: past every tail seen, and under a third of the quickest tap
+/// that was meant, which a finger that must lift, cross to a button and
+/// land can't much beat.
+///
+/// Here rather than in the touch task, for every screen: elsewhere a
+/// tap does follow a swipe this soon (98 ms after, once in those logs,
+/// across the screen from it), and a stray one costs little. In the
+/// editor a tap ignored is only tapped again, where one that wasn't
+/// meant starts a timer, or switches an alarm, unnoticed.
+// TODO: a tail long enough to be a swipe, but too short to drag the
+// time, still steps it once (an hour, on the hours). None seen yet.
+const DRAG_SKIP_MS: u32 = 200;
 /// What a swipe steps an alarm's minutes by: a whole gesture is for
 /// getting near a time quickly, where a drag is for landing on it.
 const ALARM_MINUTES: u16 = 5;
@@ -755,6 +786,9 @@ pub struct App {
     editing: Option<Editing>,
     /// In the editor: the finger dragging its time, while it does.
     drag: Option<Drag>,
+    /// In the editor: when a finger that dragged its time last lifted
+    /// (as [`crate::touch::Touch::end_ms`] has it), for [`DRAG_SKIP_MS`].
+    drag_lifted: Option<u32>,
     /// In the editor: its switch was tapped since it opened, so DONE
     /// leaves the alarm as that left it (see `on_editor_input`).
     switched: bool,
@@ -929,6 +963,7 @@ impl App {
             finding: None,
             editing: None,
             drag: None,
+            drag_lifted: None,
             switched: false,
             local_second: None,
             glance_until: None,
@@ -2199,6 +2234,10 @@ impl App {
                     if let Some(row) = self.theme().alarm_at(touch.x, touch.y) {
                         self.editing = Some(row);
                         self.switched = false;
+                        // A time from the editor's last use means
+                        // nothing to this one (and the clock it's by
+                        // wraps).
+                        self.drag_lifted = None;
                     }
                 }
                 // A quick switch, without opening the editor.
@@ -2635,8 +2674,19 @@ impl App {
         // a swipe too short for the drag to have moved the time (a flick
         // of the finger, as the editor used to be worked) still steps it
         // once, below: a swipe is never worth less than it was.
-        if let Some(changed) = dragged
-            && (changed || touch.gesture == Gesture::Tap)
+        if let Some(changed) = dragged {
+            self.drag_lifted = Some(touch.end_ms());
+            if changed || touch.gesture == Gesture::Tap {
+                return;
+            }
+        }
+        // Nor may the tail of a drag whose finger skipped: a tap that
+        // started too soon after one lifted to be a touch of its own
+        // (see `DRAG_SKIP_MS`) is that finger still, wherever it is.
+        if touch.gesture == Gesture::Tap
+            && self
+                .drag_lifted
+                .is_some_and(|lifted| touch.start_ms.wrapping_sub(lifted) < DRAG_SKIP_MS)
         {
             return;
         }

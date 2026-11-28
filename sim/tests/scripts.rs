@@ -565,6 +565,39 @@ settings
     assert_eq!(stored_alarms(&log), ["02:00 off, 07:30 off"], "{log}");
 }
 
+/// A finger that skips off the glass for longer than the touch task
+/// waits (50 ms, as in the sealed watch's log), at the bottom of a drag
+/// over the alarm's switch: what's left of the slide is a tap there, to
+/// the touch task, and nothing to the editor, so soon after the drag.
+/// A tap on the switch once the finger could have meant it still
+/// switches.
+#[test]
+fn a_tap_straight_after_a_drag_in_the_editor_is_ignored() {
+    let (_, log) = in_the_editor(
+        "editor-drag-skip",
+        "# Down 96 panel pixels over the switch, 4 hours; then off the
+         # glass, and back 50 ms on, 6 panel pixels back up.
+         press 20,30
+press 20,62
+blip 50 20,60
+lift
+settings
+         # The same again, but back 0.2 s on: a tap that was meant.
+         press 20,30
+press 20,62
+blip 200 20,60
+lift
+settings
+",
+    );
+    assert_eq!(log.matches("input: tap at (20,60)").count(), 2, "{log}");
+    assert_eq!(
+        stored_alarms(&log),
+        ["03:00 off, 07:30 off", "23:00 on, 07:30 off"],
+        "{log}"
+    );
+}
+
 /// A swipe is still worth a step, as it was before the time followed the
 /// finger: one too short for its drag to move the time (a flick), and one
 /// that comes as a gesture, with no finger to follow (the dev kit's
