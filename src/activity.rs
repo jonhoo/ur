@@ -1716,6 +1716,10 @@ pub async fn activity_task(i2c: Device) {
     let mut lying = desk::Desk::default();
     // Movement accumulated within the current minute.
     let (mut minute, mut movement_sum, mut movement_samples) = (None::<i64>, 0u64, 0u32);
+    // How long ago the wearer last walked, by `workout::detect`'s count:
+    // its memory from one minute to the next. One byte of this task,
+    // forgotten in a reset as `WORKOUT` is.
+    let mut since_walk = workout::NO_WALK;
     // The polls not yet in the field log (see `log_poll`).
     #[cfg(feature = "field-log")]
     let mut polls = crate::log_pack::Polls::new();
@@ -1981,7 +1985,7 @@ pub async fn activity_task(i2c: Device) {
                 recent
             });
             let was = workout();
-            let now = workout::detect(was, &recent, asleep);
+            let now = workout::detect(was, &mut since_walk, &recent, asleep);
             if now != was {
                 // Before the kind, so that `heart` never sees a new effort
                 // with the last one's start. An effort a walk hands over
@@ -1998,7 +2002,7 @@ pub async fn activity_task(i2c: Device) {
                 // last three minutes' steps (a walk's rule), and how many
                 // of the ten moved hard since any walking (an effort's).
                 let [.., a, b, c] = recent;
-                let working = workout::hard_since_walking(&recent) as u8;
+                let working = workout::hard_since_walking(&recent, since_walk) as u8;
                 // And what the ten averaged, which no rule goes by yet:
                 // for telling an errand's start from a workout's later
                 // (see `workout::window_means`).

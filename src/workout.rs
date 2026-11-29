@@ -330,9 +330,17 @@ const _: () = assert!(WALK_END_STEPS < WALK_STEPS && EFFORT_END_MOVEMENT < EFFOR
 // it leave too few others in the window to start one.
 const _: () = assert!(WINDOW - EFFORT_LAPSE_MINUTES < EFFORT_MINUTES);
 
+/// What [`detect`]'s `since_walk` starts as: no walking that it knows of,
+/// so every minute of the [`WINDOW`] counts towards an effort.
+pub const NO_WALK: u8 = WINDOW as u8;
+
 /// Whether a workout is under way, given whether one was (`current`) and
 /// the last [`WINDOW`] finished minutes, oldest first (a minute the watch
-/// didn't record is [`Minute::default`]). Called once a minute.
+/// didn't record is [`Minute::default`]). Called once a minute, for every
+/// minute: `since_walk` is its memory of the walking from one call to the
+/// next, how many of the latest minutes have passed since the wearer last
+/// walked (see [`hard_since_walking`]), as far as it matters ([`NO_WALK`]
+/// at the most, which is what the caller starts it as).
 ///
 /// Asleep, never: turning over isn't effort, and the night's schedule is
 /// its own (walking wakes the sleep classifier at once).
@@ -341,13 +349,25 @@ const _: () = assert!(WINDOW - EFFORT_LAPSE_MINUTES < EFFORT_MINUTES);
 /// ends, an effort only follows if the minutes since the walking would
 /// start one by themselves (see [`hard_since_walking`]): the walk's own
 /// minutes move as hard as any effort's, and aren't one.
-pub fn detect(current: Option<Kind>, recent: &[Minute; WINDOW], asleep: bool) -> Option<Kind> {
+pub fn detect(
+    current: Option<Kind>,
+    since_walk: &mut u8,
+    recent: &[Minute; WINDOW],
+    asleep: bool,
+) -> Option<Kind> {
+    let last = |minutes: usize| &recent[WINDOW - minutes..];
+    let walking = last(WALK_MINUTES).iter().all(|m| m.steps >= WALK_STEPS);
+    // Before anything else, asleep or not: a minute has passed, and which
+    // minutes were walked doesn't hang on what's made of them.
+    *since_walk = if walking {
+        0
+    } else {
+        since_walk.saturating_add(1).min(NO_WALK)
+    };
     if asleep {
         return None;
     }
-    let last = |minutes: usize| &recent[WINDOW - minutes..];
-    let walking = last(WALK_MINUTES).iter().all(|m| m.steps >= WALK_STEPS);
-    let working = hard_since_walking(recent) >= EFFORT_MINUTES;
+    let working = hard_since_walking(recent, *since_walk) >= EFFORT_MINUTES;
     let current = match current {
         Some(Kind::Walk)
             if last(WALK_END_MINUTES)
@@ -380,9 +400,10 @@ pub fn detect(current: Option<Kind>, recent: &[Minute; WINDOW], asleep: bool) ->
 }
 
 /// How many of `recent`'s minutes count towards starting an effort: those
-/// at [`EFFORT_MOVEMENT`] or more since the wearer last walked, which is
-/// the last [`WALK_MINUTES`] in a row at [`WALK_STEPS`] or more (what
-/// [`detect`] calls walking). With no such run among them, all ten count.
+/// at [`EFFORT_MOVEMENT`] or more among the latest `since_walk`, which are
+/// the minutes since the wearer last walked. Walking is [`WALK_MINUTES`]
+/// in a row at [`WALK_STEPS`] or more (what [`detect`] calls walking, and
+/// [`detect`] is what keeps `since_walk`). With [`NO_WALK`], all ten count.
 ///
 /// Why: a walk's minutes are at 3000-6000, well over [`EFFORT_MOVEMENT`],
 /// so counting them let a walk end as an effort: as its steps stopped,
@@ -392,6 +413,26 @@ pub fn detect(current: Option<Kind>, recent: &[Minute; WINDOW], asleep: bool) ->
 /// on for 4 and 5 minutes with the sensor on, until five quiet ones ended
 /// them; on the earlier logs such tails lasted 17 and 30 minutes, kept
 /// going by the odd hard minute.
+///
+/// Why the walking is remembered, and not looked for in `recent`: up to
+/// 0.12.2-rc.1 it was looked for, as the last such run among the ten, so
+/// a walk stopped being one once fewer than [`WALK_MINUTES`] of its
+/// minutes were left in the window, and its last one or two counted as
+/// hard again. On the sealed watch, 2026-11-26, five minutes at 106-116
+/// steps were followed by eight of slowing down (18-52 steps, seven of
+/// them hard). As the walk ended, its last two minutes were the window's
+/// first two, and made nine: `workout: now Effort (steps 18, 30, 22; 9/10
+/// min moving)`, and ten minutes of sensor on a wearer sitting at home at
+/// 65-73 BPM. On the logs of 2026-11-07 to 20 the same happened at other
+/// cuts of the minutes than the watch's (an effort of five minutes at
+/// movement 285, three minutes after a walk). Remembered, a walk's minute
+/// counts in none of the windows it's in, and the count can only rise by
+/// the minute that has just ended.
+///
+/// (A reset forgets it, as it forgets the workout under way; the ten
+/// minutes after one then count as they are. And a minute [`detect`]
+/// isn't asked about, as when the clock is set ahead, isn't counted, so
+/// that fewer minutes count for a while: towards not starting.)
 ///
 /// Why this rule and not a simpler one:
 ///
@@ -406,7 +447,7 @@ pub fn detect(current: Option<Kind>, recent: &[Minute; WINDOW], asleep: bool) ->
 ///   that strength session altogether: one minute of 128 steps sits in
 ///   the middle of the nine hard ones that started it.
 ///
-/// This one changes nothing unless three walking minutes in a row are
+/// This one changes nothing unless three walking minutes in a row ended
 /// among the last ten, which is to say unless a walk was under way in
 /// them. On those logs no effort that wasn't a walk's tail starts or ends
 /// differently. Of the six walks that ended as efforts, four now simply
@@ -421,14 +462,8 @@ pub fn detect(current: Option<Kind>, recent: &[Minute; WINDOW], asleep: bool) ->
 /// walk's minutes used to vouch for it at once; and an effort that a walk
 /// interrupts doesn't resume as the walk ends, but is found afresh. Up to
 /// eight minutes of an effort's readings, against a tail on every walk.
-pub fn hard_since_walking(recent: &[Minute; WINDOW]) -> usize {
-    // Where the last run of walking ends, as an index into `recent`: the
-    // minutes from there on are the ones since.
-    let walked = recent
-        .windows(WALK_MINUTES)
-        .rposition(|run| run.iter().all(|m| m.steps >= WALK_STEPS))
-        .map_or(0, |run| run + WALK_MINUTES);
-    recent[walked..]
+pub fn hard_since_walking(recent: &[Minute; WINDOW], since_walk: u8) -> usize {
+    recent[WINDOW - usize::from(since_walk.min(NO_WALK))..]
         .iter()
         .filter(|m| m.movement >= EFFORT_MOVEMENT)
         .count()

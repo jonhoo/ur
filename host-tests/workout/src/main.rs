@@ -19,7 +19,7 @@ mod workout;
 
 use std::collections::BTreeMap;
 
-use workout::{Kind, Minute, WINDOW, detect};
+use workout::{Kind, Minute, NO_WALK, WINDOW, detect};
 
 /// What a log says of one minute.
 #[derive(Default, Clone, Copy)]
@@ -117,6 +117,7 @@ fn main() {
     };
     let mut recent = [Minute::default(); WINDOW];
     let mut current = None;
+    let mut since_walk = NO_WALK;
     // The workout under way: the minute it was found in, and every kind
     // it has been.
     let mut under_way = None::<(i64, Vec<Kind>)>;
@@ -133,7 +134,7 @@ fn main() {
         let now = if minute > last {
             None
         } else {
-            detect(current, &recent, logged.asleep)
+            detect(current, &mut since_walk, &recent, logged.asleep)
         };
         match (&mut under_way, now) {
             (None, Some(kind)) => under_way = Some((minute, vec![kind])),
@@ -235,16 +236,31 @@ mod tests {
     fn run_asleep(minutes: &[Minute], asleep: impl Fn(usize) -> bool) -> Vec<Option<Kind>> {
         let mut recent = [STILL; WINDOW];
         let mut current = None;
+        let mut since_walk = NO_WALK;
         minutes
             .iter()
             .enumerate()
             .map(|(i, &minute)| {
                 recent.rotate_left(1);
                 recent[WINDOW - 1] = minute;
-                current = detect(current, &recent, asleep(i));
+                current = detect(current, &mut since_walk, &recent, asleep(i));
                 current
             })
             .collect()
+    }
+
+    /// How many hard minutes count towards an effort after `minutes`, run
+    /// as [`run`] runs them.
+    fn counted(minutes: &[Minute]) -> usize {
+        let mut recent = [STILL; WINDOW];
+        let mut current = None;
+        let mut since_walk = NO_WALK;
+        for &minute in minutes {
+            recent.rotate_left(1);
+            recent[WINDOW - 1] = minute;
+            current = detect(current, &mut since_walk, &recent, false);
+        }
+        hard_since_walking(&recent, since_walk)
     }
 
     fn repeat(minute: Minute, times: usize) -> Vec<Minute> {
@@ -579,18 +595,17 @@ mod tests {
 
     #[test]
     fn hard_minutes_count_from_the_last_run_of_walking() {
-        let window =
-            |minutes: &[Minute]| -> [Minute; WINDOW] { minutes.try_into().expect("ten minutes") };
         // No walking: all of them.
-        assert_eq!(hard_since_walking(&[LIFTING; WINDOW]), 10);
-        assert_eq!(hard_since_walking(&[DESK; WINDOW]), 0);
+        assert_eq!(counted(&repeat(LIFTING, 10)), 10);
+        assert_eq!(counted(&repeat(DESK, 10)), 0);
+        assert_eq!(hard_since_walking(&[LIFTING; WINDOW], NO_WALK), 10);
         // A minute or two at pace is crossing a room, and counts as the
         // hard minute it is.
         let crossing = [repeat(LIFTING, 4), repeat(WALKING, 2), repeat(LIFTING, 4)].concat();
-        assert_eq!(hard_since_walking(&window(&crossing)), 10);
+        assert_eq!(counted(&crossing), 10);
         // Three in a row is a walk: only what follows it counts.
         let walked = [repeat(LIFTING, 3), repeat(WALKING, 3), repeat(LIFTING, 4)].concat();
-        assert_eq!(hard_since_walking(&window(&walked)), 4);
+        assert_eq!(counted(&walked), 4);
         // The last such run, and a walk to the window's end leaves none.
         let twice = [
             repeat(WALKING, 3),
@@ -599,8 +614,106 @@ mod tests {
             [LIFTING].to_vec(),
         ]
         .concat();
-        assert_eq!(hard_since_walking(&window(&twice)), 1);
-        assert_eq!(hard_since_walking(&[WALKING; WINDOW]), 0);
+        assert_eq!(counted(&twice), 1);
+        assert_eq!(counted(&repeat(WALKING, 10)), 0);
+        // More than the window holds is the window, whatever the count
+        // of minutes says.
+        assert_eq!(hard_since_walking(&[LIFTING; WINDOW], u8::MAX), 10);
+    }
+
+    #[test]
+    fn a_walk_that_has_partly_left_the_window_is_still_a_walk() {
+        // The walk's last minutes as the window's first: one, or two, are
+        // no run of three there, and were walked all the same. Seven hard
+        // minutes after them are seven, at every minute as the walk slides
+        // out, where looking for the run in the window made them eight
+        // and nine.
+        for walked in WALK_MINUTES..=WINDOW {
+            for after in 0..EFFORT_MINUTES {
+                let day = [repeat(WALKING, walked), repeat(LIFTING, after)].concat();
+                assert_eq!(counted(&day), after, "{walked} walked, {after} after");
+                assert!(!run(&day).contains(&Some(Kind::Effort)));
+            }
+        }
+        // And once the walk is long gone, the ten count as ever.
+        let day = [repeat(WALKING, 5), repeat(DESK, 4), repeat(LIFTING, 10)].concat();
+        assert_eq!(counted(&day), 10);
+    }
+
+    #[test]
+    fn the_count_rises_only_by_the_minute_that_ended() {
+        // Whatever the minutes: every sequence of nine of these four
+        // kinds, after a walk and after none. As a walk slid out of the
+        // window, its minutes used to come back into the count.
+        let kinds = [STILL, POTTERING, WALKING, LIFTING];
+        for lead in [repeat(STILL, 3), repeat(WALKING, 4)] {
+            for pattern in 0..4usize.pow(9) {
+                let mut recent = [STILL; WINDOW];
+                let mut current = None;
+                let mut since_walk = NO_WALK;
+                let mut before = 0;
+                let mut digits = pattern;
+                for step in 0..lead.len() + 9 {
+                    let minute = lead.get(step).copied().unwrap_or_else(|| {
+                        let kind = kinds[digits % 4];
+                        digits /= 4;
+                        kind
+                    });
+                    recent.rotate_left(1);
+                    recent[WINDOW - 1] = minute;
+                    current = detect(current, &mut since_walk, &recent, false);
+                    let now = hard_since_walking(&recent, since_walk);
+                    let hard = usize::from(minute.movement >= EFFORT_MOVEMENT);
+                    assert!(now <= before + hard, "pattern {pattern}, step {step}");
+                    before = now;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // The walk of 2026-11-26
+    // ------------------------------------------------------------------
+    //
+    // A walk on the sealed watch (0.12.2-rc.1): each minute's mean
+    // movement and steps from 20:24 UTC, 36 minutes, as this crate's
+    // replay gathers them from the log. Five minutes at pace from 20:34
+    // (index 10), eight of slowing down (18-52 steps, all but one hard),
+    // and from 20:47 (23) the wearer sat at home, at 65-73 BPM.
+    //
+    // The watch found the walk as 20:36 ended, and as 20:46 did (22) said
+    // `workout: now Effort (steps 18, 30, 22; 9/10 min moving)`: the last
+    // ten minutes began with the walk's last two, which were no run of
+    // three any more, and counted. That effort kept the heart rate's
+    // sensor on for ten minutes, until it lapsed.
+    #[rustfmt::skip]
+    const WALK_EDGE: [(u16, u16); 36] = [
+        (95, 0), (129, 0), (760, 0), (458, 0), (283, 0), (474, 0),
+        (694, 0), (393, 0), (665, 0), (2468, 50), (5453, 114), (5532, 116),
+        (4652, 116), (4993, 116), (4663, 106), (3461, 48), (3457, 26), (3289, 40),
+        (4225, 52), (3673, 50), (1931, 18), (4358, 30), (2594, 22), (1262, 0),
+        (306, 0), (977, 6), (1139, 8), (1438, 0), (1679, 12), (1582, 8),
+        (1703, 6), (1958, 8), (1644, 0), (1983, 0), (2251, 6), (3403, 16),
+    ];
+
+    #[test]
+    fn a_walk_whose_last_minutes_open_the_window_ends_as_a_walk() {
+        let said = replay(&WALK_EDGE);
+        assert!(said[..12].iter().all(Option::is_none));
+        // From its third minute at pace until three minutes under
+        // `WALK_END_STEPS`, and then nothing.
+        assert!(
+            said[12..22].iter().all(|&kind| kind == Some(Kind::Walk)),
+            "{said:?}"
+        );
+        assert!(said[22..].iter().all(Option::is_none), "{said:?}");
+        // What the watch's line would have said as the walk ended: seven
+        // of the eight minutes since the walking, not nine of ten.
+        let minutes: Vec<Minute> = WALK_EDGE[..23]
+            .iter()
+            .map(|&(movement, steps)| Minute { steps, movement })
+            .collect();
+        assert_eq!(counted(&minutes), 7);
     }
 
     // ------------------------------------------------------------------
@@ -654,7 +767,10 @@ mod tests {
         // From any kind, a window of still minutes says none: nothing in
         // the past holds a workout open.
         for current in [None, Some(Kind::Walk), Some(Kind::Effort)] {
-            assert_eq!(detect(current, &[STILL; WINDOW], false), None);
+            for mut since_walk in [0, 5, NO_WALK] {
+                let now = detect(current, &mut since_walk, &[STILL; WINDOW], false);
+                assert_eq!(now, None);
+            }
         }
         // Every pattern of walking, lifting and still minutes over two
         // windows, from every kind: once followed by a still window, no
@@ -664,17 +780,18 @@ mod tests {
             for start in [None, Some(Kind::Walk), Some(Kind::Effort)] {
                 let mut recent = [STILL; WINDOW];
                 let mut current = start;
+                let mut since_walk = NO_WALK;
                 let mut digits = pattern;
                 for _ in 0..8 {
                     recent.rotate_left(1);
                     recent[WINDOW - 1] = [STILL, WALKING, LIFTING][digits % 3];
                     digits /= 3;
-                    current = detect(current, &recent, false);
+                    current = detect(current, &mut since_walk, &recent, false);
                 }
                 for _ in 0..WINDOW {
                     recent.rotate_left(1);
                     recent[WINDOW - 1] = STILL;
-                    current = detect(current, &recent, false);
+                    current = detect(current, &mut since_walk, &recent, false);
                 }
                 assert_eq!(current, None, "pattern {pattern} from {start:?}");
             }
@@ -807,14 +924,19 @@ mod proofs {
     /// What `detect` decides, it keeps deciding on the same minutes: a
     /// workout it starts doesn't end on the next look at the same window,
     /// and one it ends doesn't start again. (A flap would send Gadgetbridge
-    /// a workout of a minute, and restart the heart rate's schedule.)
+    /// a workout of a minute, and restart the heart rate's schedule.) With
+    /// the same memory of the walking, whatever that is: the second look
+    /// isn't a minute later.
     #[kani::proof]
     #[kani::unwind(11)]
     fn a_decision_stands_on_the_same_minutes() {
         let recent = any_window();
         let current = any_kind();
-        let now = detect(current, &recent, false);
-        assert_eq!(detect(now, &recent, false), now);
+        let since_walk: u8 = kani::any();
+        let (mut first, mut second) = (since_walk, since_walk);
+        let now = detect(current, &mut first, &recent, false);
+        assert_eq!(detect(now, &mut second, &recent, false), now);
+        assert_eq!(first, second);
         kani::cover!(
             current.is_none() && now == Some(Kind::Effort),
             "an effort starts"
@@ -824,6 +946,72 @@ mod proofs {
             "an effort ends"
         );
         kani::cover!(current == Some(Kind::Walk) && now.is_none(), "a walk ends");
+    }
+
+    /// A walk's minutes never count towards an effort, wherever in the
+    /// window they are: from any window, any workout and any memory, once
+    /// a minute ends [`WALK_MINUTES`] of walking, no effort is under way
+    /// after any of the next [`EFFORT_MINUTES`] - 1 minutes, whatever they
+    /// hold, asleep or not. The hard minutes that start one are all the
+    /// wearer's since. (Up to 0.12.2-rc.1 two minutes of a walk at the
+    /// window's start made nine hard minutes of seven: see
+    /// `hard_since_walking`.)
+    #[kani::proof]
+    #[kani::unwind(11)]
+    fn no_effort_starts_on_a_walks_minutes() {
+        let mut recent = any_window();
+        let mut since_walk: u8 = kani::any();
+        kani::assume(
+            recent[WINDOW - WALK_MINUTES..]
+                .iter()
+                .all(|m| m.steps >= WALK_STEPS),
+        );
+        let mut current = detect(any_kind(), &mut since_walk, &recent, false);
+        assert_eq!(current, Some(Kind::Walk));
+        assert_eq!(since_walk, 0);
+        let mut hard = 0;
+        for _ in 0..EFFORT_MINUTES - 1 {
+            let minute = Minute {
+                steps: kani::any(),
+                movement: kani::any(),
+            };
+            hard += usize::from(minute.movement >= EFFORT_MOVEMENT);
+            recent.rotate_left(1);
+            recent[WINDOW - 1] = minute;
+            current = detect(current, &mut since_walk, &recent, kani::any());
+            assert_ne!(current, Some(Kind::Effort));
+            // Nor does the count hold anything but the minutes since.
+            assert!(hard_since_walking(&recent, since_walk) <= hard);
+        }
+        kani::cover!(
+            hard == EFFORT_MINUTES - 1 && current.is_none(),
+            "seven hard minutes after a walk, and no effort"
+        );
+        kani::cover!(current == Some(Kind::Walk), "the walk goes on");
+    }
+
+    /// As the window moves on a minute, the count of hard minutes rises
+    /// by that minute at the most: none that had stopped counting counts
+    /// again. For any window, workout and memory, and any minute after.
+    #[kani::proof]
+    #[kani::unwind(11)]
+    fn the_count_rises_only_by_the_minute_that_ended() {
+        let mut recent = any_window();
+        let mut since_walk: u8 = kani::any();
+        let current = detect(any_kind(), &mut since_walk, &recent, kani::any());
+        let before = hard_since_walking(&recent, since_walk);
+        let minute = Minute {
+            steps: kani::any(),
+            movement: kani::any(),
+        };
+        recent.rotate_left(1);
+        recent[WINDOW - 1] = minute;
+        detect(current, &mut since_walk, &recent, kani::any());
+        let now = hard_since_walking(&recent, since_walk);
+        assert!(now <= before + usize::from(minute.movement >= EFFORT_MOVEMENT));
+        kani::cover!(now == before + 1, "a hard minute counts");
+        kani::cover!(before > 0 && now == 0, "a walk empties the count");
+        kani::cover!(now == WINDOW, "all ten count");
     }
 
     /// The sensor is kept on through nothing but an effort, and through
@@ -869,6 +1057,7 @@ mod proofs {
     fn an_effort_lapses_without_hard_minutes() {
         let mut recent = any_window();
         let mut current = any_kind();
+        let mut since_walk: u8 = kani::any();
         let started = current == Some(Kind::Effort);
         let (mut busy, mut awake) = (true, true);
         for _ in 0..EFFORT_LAPSE_MINUTES {
@@ -882,7 +1071,7 @@ mod proofs {
             recent[WINDOW - 1] = minute;
             let asleep: bool = kani::any();
             awake &= !asleep;
-            current = detect(current, &recent, asleep);
+            current = detect(current, &mut since_walk, &recent, asleep);
         }
         assert_ne!(current, Some(Kind::Effort));
         // The lapse, not the quiet nor sleep, ended it: every minute was
