@@ -1319,6 +1319,27 @@ pub fn stepless_polls() -> u8 {
 
 static STEPLESS_POLLS: AtomicU8 = AtomicU8::new(0);
 
+/// How many polls in a row, up to the latest, counted no steps and no
+/// more movement than the heart rate can be measured through
+/// ([`crate::heart::MOTION_LIMIT`]); saturating. Whether a wrist that has
+/// just run has settled, which is less than calm (see
+/// [`crate::heart_schedule::Schedule::after_run`]).
+pub fn settled_polls() -> u8 {
+    SETTLED_POLLS.load(Ordering::Relaxed)
+}
+
+static SETTLED_POLLS: AtomicU8 = AtomicU8::new(0);
+
+/// When the last minute's steps last made a run of it (see
+/// [`crate::heart_schedule::RUN_STEPS`]): the uptime, in seconds, or
+/// `None` if they never have since boot.
+pub fn ran() -> Option<u32> {
+    Some(RAN.load(Ordering::Relaxed)).filter(|&at| at != 0)
+}
+
+/// [`ran()`]; 0 for never.
+static RAN: AtomicU32 = AtomicU32::new(0);
+
 /// The workout under way, if the last minutes look like one (see
 /// [`workout::detect`], which this task asks as each minute ends):
 /// [`crate::heart`] measures continuously through it.
@@ -1710,6 +1731,9 @@ pub async fn activity_task(i2c: Device) {
     // from 0 now, as setup leaves it. Its clock: seconds since boot.
     let uptime = || embassy_time::Instant::now().as_secs() as u32;
     let mut counter = StepCounter::new(uptime());
+    // The last minute's steps, for telling a run (see `heart_schedule`'s
+    // "After a run").
+    let mut pace = crate::heart_schedule::Pace::new();
     // The previous sample, to measure movement against.
     let mut previous: Option<[i16; 3]> = None;
     // Whether the watch lies on a desk (see `desk`).
@@ -1829,11 +1853,35 @@ pub async fn activity_task(i2c: Device) {
             crate::heart::wake();
         }
         STEPLESS_POLLS.update(Ordering::Relaxed, Ordering::Relaxed, run(new_steps == 0));
+        SETTLED_POLLS.update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            run(new_steps == 0 && recent <= crate::heart::MOTION_LIMIT),
+        );
+        let now = uptime();
+        // A minute at running pace: `heart` measures at the wrist's next
+        // settled moment after it (see `heart_schedule`'s "After a run").
+        // Logged where a run begins, as far as that goes: not at every
+        // ten seconds of one, nor when its pace picks up again before the
+        // last has stopped counting.
+        if let Some(steps) = pace.poll(new_steps) {
+            let before = RAN.swap(now.max(1), Ordering::Relaxed);
+            if before == 0 || now.saturating_sub(before) > crate::heart_schedule::RUN_CATCH {
+                info!("heart: running pace ({=u16} steps in a minute)", steps);
+            }
+        }
+        // And that moment: tell `heart`, as of a wrist gone calm above,
+        // but only while it could be waiting for this, as a wrist settles
+        // far more often than it calms.
+        if SETTLED_POLLS.load(Ordering::Relaxed) == crate::heart_schedule::START_CALM_POLLS
+            && ran().is_some_and(|ran| now.saturating_sub(ran) <= crate::heart_schedule::RUN_CATCH)
+        {
+            crate::heart::wake();
+        }
 
         // A stir, which wakes the touch controller; and whether the watch
         // lies on a desk, from how this poll's last sample lies (see
         // `desk`). Since when, should it have just been found to.
-        let now = uptime();
         if recent > desk::STIR {
             STIRRED.store(now, Ordering::Relaxed);
         }

@@ -10,7 +10,9 @@
 //!   or two minutes on if it isn't
 //!   ([`heart_schedule::Schedule::start`]), or, when no reading has come
 //!   for 20 minutes, as soon as it's still, due or not
-//!   ([`heart_schedule::Schedule::seek`]), for up to [`SESSION_LIMIT`] or
+//!   ([`heart_schedule::Schedule::seek`]), or, after a minute at running
+//!   pace, as soon as it stops stepping and swinging, calm or not
+//!   ([`heart_schedule::Schedule::after_run`]), for up to [`SESSION_LIMIT`] or
 //!   until it has a reading (typically ~11 s), carrying on through
 //!   movement (see `heart_schedule`'s "Trying through movement"), unless
 //!   it's plainly getting nowhere ([`heart_schedule::hopeless`]); awake,
@@ -790,6 +792,40 @@ pub async fn heart_task(i2c: Device) {
             });
             let (at, why) =
                 schedule.due_in_phase(activity::active_polls(), activity::asleep(), bucket);
+            // Due or not: the wearer has just run, and the wrist has
+            // settled (see `heart_schedule`'s "After a run"), which is
+            // the moment to read the heart rate near its peak. On a busy
+            // wrist too: one that has just run is rarely calm, and
+            // settled is all a window needs. Not in a workout (an
+            // effort's sensor is on anyway). `activity` wakes this at the
+            // poll that settles the wrist.
+            let ran = activity::ran().filter(|_| activity::workout().is_none());
+            let catch = ran.and_then(|ran| {
+                let from = schedule.after_run(ran, now, activity::asleep())?;
+                Some((ran, from))
+            });
+            if let Some((ran, from)) = catch
+                && now >= from
+                && activity::settled_polls() >= heart_schedule::START_CALM_POLLS
+            {
+                // For the log: how long after the pace last held, where
+                // another session says how long it waited for calm.
+                let after = now.saturating_sub(ran).min(255) as u8;
+                let start = if activity::calm_polls() >= heart_schedule::START_CALM_POLLS {
+                    Start::Calm
+                } else {
+                    // As of any session that starts busy (see below).
+                    info!("heart: busy start ({=u8} s)", after);
+                    Start::Busy
+                };
+                break Some((heart_schedule::Why::Ran, start, after));
+            }
+            // Until a try after a run may start, if the wrist is settled
+            // already by then (nothing wakes this for a wrist that stays
+            // so): the gap after one that failed, or the budget.
+            let catch = catch
+                .map(|(_, from)| from.saturating_sub(now))
+                .filter(|&wait| wait > 0);
             let wait = if now < at {
                 due_since = None;
                 // Not due, but a reading may be late enough that a calm
@@ -808,6 +844,7 @@ pub async fn heart_task(i2c: Device) {
                     Some(from) if from > now => (at - now).min(from - now),
                     _ => at - now,
                 };
+                let wait = catch.map_or(wait, |catch| wait.min(catch));
                 if activity::still() {
                     wait
                 } else {

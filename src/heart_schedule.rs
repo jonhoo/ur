@@ -53,6 +53,10 @@
 //!   twenty minutes without one, awake, and a session starts the next
 //!   time the wrist goes calm, whatever the waits above say (see "Seeking
 //!   calm" below).
+//! - **A still moment is taken after a run** ([`RUN_STEPS`]): a minute at
+//!   running pace, and a session starts the next time the wrist stops
+//!   stepping and swinging, to read the heart rate near its peak (see
+//!   "After a run" below).
 //!
 //! Sessions while the clock face shows aren't scheduled (someone is
 //! looking, so `heart` measures right away), but their readings count as
@@ -248,6 +252,69 @@
 //! - A sought session that fails counts as any failure does, so the
 //!   schedule's own tries back off as before; while a reading stays late,
 //!   it's the calm moments that set the pace, [`SEEK_GAP`] apart at most.
+//!
+//! # After a run
+//!
+//! What's worth catching is change, and nothing changes the heart rate
+//! like running; but the rules above only know that the wrist moved, and
+//! wait their turn. On 2026-11-28 the wearer ran for 76 s at about 164
+//! steps a minute (13:59:37 to 14:00:53; the sealed watch's log). Too
+//! short for a workout, so nothing measured through it; and the last two
+//! tries had failed on a busy wrist, so the next was ten minutes after
+//! the last, and then waited its two minutes for a calm that didn't come:
+//! it started at 14:04:13 and read 118 BPM, 3.6 minutes after the run,
+//! with the resting estimate at 54. The peak was gone.
+//!
+//! So `activity` keeps the steps of the last minute ([`Pace`]), and once
+//! they reach [`RUN_STEPS`], `heart` starts a session the next time the
+//! wrist has *settled*: [`START_CALM_POLLS`] polls in a row without steps
+//! and with no more movement than a window may have (`heart::MOTION_LIMIT`,
+//! above which most of a window's seconds get it rejected; see
+//! [`Schedule::after_run`]). Not calm, as every other start waits for: a
+//! wrist that has just run is on a body that's breathing hard, and in the
+//! three minutes after that run it was never calm for one poll (277 at
+//! its stillest, the calm limit being 150), though from a minute after it
+//! the wrist moved no more than ~1,700 for 40 s, which is what the
+//! session that did read at 14:04 read through (235-2,549, in 14 s: the
+//! pulse after a run is a strong one). Replayed, the wrist had settled at
+//! 14:02:02, 68 s after the run and 132 s before that session started.
+//!
+//! What bounds it:
+//!
+//! - **Three minutes** ([`RUN_CATCH`]) from when the pace last held. A
+//!   wrist that isn't still by then (the run turned into a walk home) gets
+//!   nothing from this, and costs nothing: no session starts on a wrist
+//!   whose windows would be rejected anyway, and the schedule's own tries
+//!   come when they would have.
+//! - **A reading ends it**, whichever session it came from (a look at the
+//!   clock face while catching one's breath, say); so does a try that
+//!   found no skin, or failed though the wrist was calm.
+//! - **A try that fails on a busy wrist is followed by another** at the
+//!   next still moment at least [`RUN_GAP`] later, while the three
+//!   minutes last: three tries a run at most in practice (one on a busy
+//!   wrist takes 20-30 s, so 60-90 s of LED), and four whatever their
+//!   lengths.
+//! - **The budget** applies as to any background session.
+//! - **Not asleep, on the charger, or off the wrist**, as for seeking calm.
+//! - **Not in a workout**, which `heart` sees to (it tells the schedule of
+//!   no run while one is under way): an effort's sensor is on anyway.
+//!
+//! TODO: nor in a walk, though a walk isn't measured through: a run of
+//! three minutes or more is a walk by `workout`'s rules (which have no
+//! kind for it yet), and stays one for three minutes after it stops, so
+//! the still moment at its end goes untaken, and the peak of a long run
+//! is still only read if the schedule happens to be due. Take it there
+//! too once a field log has such a run in it to judge by.
+//!
+//! How often: over the sealed watch's logs of 2026-11-20 to 28 (173 h of
+//! accelerometer polls; `tmp/run-peak/pace.py`) the pace held twice: in
+//! that run, and for two minutes of an 18-minute hurried walk (a workout
+//! by then, and never still within three minutes of them: no try). No
+//! other 60 s of those days had more than 140 steps. So one try in eight
+//! days, which the wrist's movement says would likely have read; had it
+//! taken the three tries of 30 s a run can at worst, ~0.07 mAh at the
+//! ~2.8 mA a session draws. A wearer who ran for a bus ten times a day
+//! would spend ~0.7 mAh a day on it at that worst, 0.4% of the battery.
 //!
 //! # Giving up on a hopeless session
 //!
@@ -610,6 +677,74 @@ pub const SEEK_AFTER: u32 = MAX_INTERVAL;
 /// readings.
 pub const SEEK_GAP: u32 = MIN_INTERVAL;
 
+/// Steps in a minute (the last six of [`Pace`]'s ten-second buckets) that
+/// count as running, after which the next still moment gets a session (see
+/// "After a run" in the module docs).
+///
+/// Between how the wearer walks and how they run, in the sealed watch's
+/// logs of 2026-11-20 to 28 (173 h of polls; `tmp/run-peak/pace.py`):
+///
+/// | | steps in a clock minute | in its busiest 60 s |
+/// |---|---:|---:|
+/// | four walks, their 32 minutes at a walk's pace | 116 typical, 126 at most | 128 |
+/// | a few quick steps (11-21 19:18, 11-22 20:24, 11-28 13:02) | 128-132 | 132-140 |
+/// | a hurried walk (11-23 16:14, 18 minutes) | 130 typical, 156 at most | 162 |
+/// | the run (11-28 13:59:37, 76 s) | 80, 160, 36 | 168 |
+///
+/// 150 is ten steps clear of everything but the hurried walk, and the
+/// run was over it for 42 s (it takes 55 s at the run's 164 a minute to
+/// get there, so "a minute at running pace" is about right). The hurried
+/// walk was over it too, for two minutes of its eighteen: steps alone
+/// don't tell that from a run (the wrist's movement would: ~6,300
+/// through it, ~16,000 through the run), and needn't, as a walk at 150 a
+/// minute raises the heart rate as well.
+///
+/// The last 60 s, not a clock minute's count as `workout` and the
+/// history have: the clock cut that run into minutes of 80, 160 and 36
+/// steps, and one of 100 s cut down the middle would be 135 and 135, a
+/// run by no minute's count. The accelerometer's polls give the steps
+/// every 2 s whatever the clock says (and whether it's known at all), so
+/// the minute that counts is the one that ends now.
+///
+/// TODO: go by the wrist's movement too, should hurried walks turn out to
+/// spend tries that read nothing a walk's own wouldn't.
+pub const RUN_STEPS: u16 = 150;
+
+/// Polls (2 s each) in each of [`Pace`]'s buckets: ten seconds.
+pub const PACE_BUCKET_POLLS: u8 = 5;
+
+/// [`Pace`]'s buckets: a minute of them.
+pub const PACE_BUCKETS: usize = 6;
+
+/// The most steps of one poll that count towards the pace: the fastest a
+/// wrist steps in its 2 s (`step_counter::MAX_PER_SECOND`, 5), and two
+/// more for a poll that came late. The step counter adds a walk's first
+/// steps all at once, and believes up to 47 in a poll; taken whole, one
+/// such poll would make a run of a brisk walk.
+pub const PACE_POLL_MOST: u8 = 12;
+
+/// How long after the pace last held ([`RUN_STEPS`]) a settled wrist
+/// still gets a session for it (see [`Schedule::after_run`]).
+///
+/// Three minutes. The one run in the logs (2026-11-28) was read 3.6
+/// minutes after it, at 118 BPM, and that was the peak missed; its first
+/// still moment came 68 s after it stopped, 55 s after the pace last
+/// held. So three minutes takes a wrist that needs a while to stop
+/// swinging, and leaves room for a second try, while what's read is
+/// still the run's. Later, it's the recovery, which the schedule follows
+/// by itself once a reading is elevated ([`ELEVATED_INTERVAL`]).
+pub const RUN_CATCH: u32 = 3 * 60;
+
+/// The least time between the end of a session and a try after a run
+/// that the session followed (see [`Schedule::after_run`]).
+///
+/// A minute, not [`SEEK_GAP`]'s two: two would leave room for a second
+/// try only where the first began within 40 s of the pace, and the heart
+/// rate a minute on is still worth having (the wearer would rather spend
+/// the LED than lose the reading). With [`RUN_CATCH`] it bounds the tries
+/// a run can cause: see `a_run_gets_only_so_many_tries`.
+pub const RUN_GAP: u32 = 60;
+
 /// Consecutive failures counted (beyond this the wait is capped anyway).
 const MAX_FAILURES: u8 = 5;
 
@@ -658,6 +793,10 @@ pub enum Why {
     /// [`Schedule::due`]: `heart` says so of a session it started that
     /// way.
     Calm,
+    /// Not due by any of the above, but the wearer has just run and the
+    /// wrist went still (see [`Schedule::after_run`]). Never from
+    /// [`Schedule::due`] either.
+    Ran,
 }
 
 /// Whether a due background session starts (see [`Schedule::start`]).
@@ -938,6 +1077,48 @@ impl Schedule {
                 .max(self.last.saturating_add(SEEK_GAP))
                 .max(self.holds(SESSION_RESERVE))
         })
+    }
+
+    /// From when a settled wrist starts a session by itself, though none is
+    /// due, because the wearer ran (see "After a run" in the module docs):
+    /// `ran` is when the last minute's steps last made [`RUN_STEPS`] (see
+    /// [`Pace`]), and `now` the time. `None` while it doesn't: more than
+    /// [`RUN_CATCH`] after `ran`, once a reading has come since, asleep,
+    /// on or just off the charger, after a session that found no skin,
+    /// and after one since `ran` that failed on a calm wrist.
+    ///
+    /// Otherwise it's `ran`, or [`RUN_GAP`] after the last session if
+    /// that ended since, or when the budget holds a session's worth,
+    /// whichever is latest; and `None` if that's past [`RUN_CATCH`] too.
+    /// A session that ended before `ran` (a try of the schedule's own
+    /// that failed mid-run) holds nothing back: the gap is there to bound
+    /// the tries one run gets, and the moment after a run doesn't wait.
+    ///
+    /// From then on, `heart` starts a session as soon as the wrist is
+    /// settled (`activity::settled_polls`), on a calm wrist or a busy one.
+    /// As with [`Self::seek`], the schedule's own tries come when they
+    /// would have.
+    pub fn after_run(&self, ran: u32, now: u32, asleep: bool) -> Option<u32> {
+        let until = ran.saturating_add(RUN_CATCH);
+        // A session since the run, and how it ended: a reading is what
+        // this was after, and a calm failure wasn't short of stillness.
+        let since = self.last >= ran && self.interval != 0;
+        let catching = !asleep
+            && now <= until
+            && self.power == Power::Away
+            && !self.off_wrist
+            && self.last_reading < ran
+            && !(since && self.calm_failures > 0);
+        if !catching {
+            return None;
+        }
+        let from = if since {
+            self.last.saturating_add(RUN_GAP)
+        } else {
+            ran
+        };
+        let from = from.max(self.holds(SESSION_RESERVE));
+        (from <= until).then_some(from)
     }
 
     /// [`Self::due`], as if the budget were unlimited.
@@ -1374,6 +1555,61 @@ impl Schedule {
             .tokens
             .saturating_sub(led_seconds.min(u32::from(u16::MAX)) as u16);
         let _ = self.charger(now, true);
+    }
+}
+
+// ==============================================================================
+// Running pace
+// ==============================================================================
+
+/// The steps of the last minute, for telling a run (see [`RUN_STEPS`]):
+/// six buckets of ten seconds, the oldest first, and the one being
+/// filled. `activity` holds it, and tells it every poll's steps.
+///
+/// Buckets rather than the 30 polls themselves, for the RAM (8 bytes
+/// where those would be 30, in a task's static future): the minute
+/// judged then ends at the last ten seconds' boundary rather than now,
+/// which a pace that has to hold for most of a minute doesn't notice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pace {
+    /// Steps in each of the last six whole buckets.
+    buckets: [u8; PACE_BUCKETS],
+    /// Steps so far in the bucket being filled, and its polls.
+    filling: u8,
+    polls: u8,
+}
+
+// A bucket's steps fit its byte.
+const _: () = assert!(PACE_BUCKET_POLLS as u32 * PACE_POLL_MOST as u32 <= u8::MAX as u32);
+// A minute at the fastest pace counted is a run, or none ever would be.
+const _: () = assert!(
+    PACE_BUCKETS as u32 * PACE_BUCKET_POLLS as u32 * PACE_POLL_MOST as u32 >= RUN_STEPS as u32
+);
+
+impl Pace {
+    pub const fn new() -> Self {
+        Self {
+            buckets: [0; PACE_BUCKETS],
+            filling: 0,
+            polls: 0,
+        }
+    }
+
+    /// Counts a poll's `steps`. If that poll ends a bucket and the minute
+    /// up to it was at running pace, returns that minute's steps
+    /// ([`RUN_STEPS`] or more): once every ten seconds for as long as the
+    /// pace holds.
+    pub fn poll(&mut self, steps: u32) -> Option<u16> {
+        self.filling += steps.min(u32::from(PACE_POLL_MOST)) as u8;
+        self.polls += 1;
+        if self.polls < PACE_BUCKET_POLLS {
+            return None;
+        }
+        self.buckets.rotate_left(1);
+        self.buckets[PACE_BUCKETS - 1] = self.filling;
+        (self.filling, self.polls) = (0, 0);
+        let minute = self.buckets.iter().map(|&steps| u16::from(steps)).sum();
+        (minute >= RUN_STEPS).then_some(minute)
     }
 }
 

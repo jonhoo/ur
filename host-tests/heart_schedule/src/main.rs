@@ -1144,6 +1144,393 @@ mod tests {
         assert!(sessions.iter().any(|s| s.why == Why::Calm));
     }
 
+    /// Steps a poll at a steady `pace` (steps a minute), as the step
+    /// counter gives them: two at a time, a swing of the arm.
+    fn stepping(pace: u32, poll: u32) -> u32 {
+        let counted = |polls: u32| pace * polls * POLL / 60 / 2 * 2;
+        counted(poll + 1) - counted(poll)
+    }
+
+    /// A minute at running pace is a run, and nothing slower: the run
+    /// of 2026-11-28 was at about 164 steps a minute, and the logs'
+    /// ordinary walks at no more than 128 in any 60 s. The pace is
+    /// reported every ten seconds for as long as it holds.
+    #[test]
+    fn a_minute_at_running_pace_is_a_run() {
+        let found = |pace: u32, seconds: u32| {
+            let mut steps = Pace::new();
+            (0..seconds / POLL)
+                .filter_map(|poll| steps.poll(stepping(pace, poll)).map(|n| (poll, n)))
+                .collect::<Vec<_>>()
+        };
+        // Walking, however long.
+        assert_eq!(found(122, HOUR), []);
+        assert_eq!(found(140, HOUR), []);
+        // Running: found within the minute, at the pace it was.
+        let run = found(164, 3 * MINUTE);
+        let &(first, steps) = run.first().expect("a run");
+        assert_eq!((first + 1) * POLL, MINUTE, "{run:?}");
+        assert!((160..=168).contains(&steps), "{run:?}");
+        // And every ten seconds from then on.
+        assert_eq!(run.len(), 13, "{run:?}");
+        // At the threshold exactly.
+        assert!(!found(u32::from(RUN_STEPS), 2 * MINUTE).is_empty());
+        // Not from less than most of a minute of it.
+        assert_eq!(found(164, 50), []);
+        assert_eq!(found(200, 40), []);
+        // In `activity`'s static future, where RAM is tight.
+        assert!(size_of::<Pace>() <= 8);
+    }
+
+    /// The pace is that of the last 60 s, wherever the clock's minutes
+    /// fall: a run of 100 s at 162 a minute is 135 steps in each of two
+    /// clock minutes if they cut it down the middle, which no count of a
+    /// minute's steps would call a run. And once the running stops, the
+    /// pace stops holding within half a minute, even walking on.
+    #[test]
+    fn the_pace_is_the_last_minutes_whatever_the_clock_cuts() {
+        for lead in 0..2 * u32::from(PACE_BUCKET_POLLS) {
+            let mut steps = Pace::new();
+            let mut held = Vec::new();
+            for poll in 0..300 {
+                let running = (lead..lead + 50).contains(&poll);
+                let n = if running {
+                    stepping(162, poll - lead)
+                } else if poll >= lead + 50 {
+                    stepping(120, poll)
+                } else {
+                    0
+                };
+                if steps.poll(n).is_some() {
+                    held.push(poll * POLL);
+                }
+            }
+            let (first, last) = (held[0], held[held.len() - 1]);
+            let (start, stop) = (lead * POLL, (lead + 50) * POLL);
+            assert!(first < stop, "found during the run: {held:?}");
+            assert!(first >= start + 54, "{held:?}");
+            assert!((stop - 10..=stop + 30).contains(&last), "{held:?}");
+        }
+    }
+
+    /// One poll can't make a run: the step counter adds a walk's first
+    /// steps all at once, and may believe a bad read of up to 47.
+    #[test]
+    fn a_burst_of_steps_in_one_poll_is_not_a_run() {
+        let mut steps = Pace::new();
+        let mut held = 0;
+        for poll in 0..600 {
+            // A brisk walk, and a burst every minute.
+            let n = if poll % 30 == 0 {
+                47
+            } else {
+                stepping(126, poll)
+            };
+            held += u32::from(steps.poll(n).is_some());
+        }
+        assert_eq!(held, 0);
+        // Nor does anything overflow on a counter gone wild.
+        let mut steps = Pace::new();
+        let most = (0..100).filter_map(|_| steps.poll(u32::MAX)).max();
+        let fastest = PACE_BUCKETS * usize::from(PACE_BUCKET_POLLS) * usize::from(PACE_POLL_MOST);
+        assert_eq!(most.map(usize::from), Some(fastest));
+    }
+
+    /// A schedule as the sealed watch's was before its run on 2026-11-28
+    /// (uptimes from its log): resting at 54 BPM, a reading at 13:37:49,
+    /// then two tries that failed on a busy wrist, so the next isn't due
+    /// until ten minutes after the second, 14:02:13.
+    fn before_the_run() -> Schedule {
+        let mut schedule = Schedule::new();
+        schedule.ended(238_000, 13, Outcome::Reading(54), true, awake(0));
+        schedule.ended(238_600, 13, Outcome::Reading(54), true, awake(0));
+        assert_eq!(schedule.resting().0, 54);
+        schedule.ended(239_557, 29, Outcome::Reading(63), true, awake(0));
+        schedule.ended(239_982, 20, Outcome::NoReading, true, awake(30));
+        schedule.ended(240_421, 20, Outcome::NoReading, true, awake(30));
+        assert_eq!(schedule.due(30, false), (241_021, Why::Retry));
+        schedule
+    }
+
+    /// After a run, a settled wrist gets a session at once, whatever the
+    /// schedule's own waits say, for three minutes; a reading ends that,
+    /// and a try that fails on a busy wrist is followed by another no
+    /// sooner than a minute later.
+    #[test]
+    fn a_run_is_followed_by_a_try_as_soon_as_the_wrist_settles() {
+        let schedule = before_the_run();
+        // The pace last held at 14:01:07.
+        let ran = 240_955;
+        assert_eq!(schedule.after_run(ran, ran, false), Some(ran));
+        assert_eq!(schedule.after_run(ran, ran + 54, false), Some(ran));
+        assert_eq!(schedule.after_run(ran, ran + RUN_CATCH, false), Some(ran));
+        assert_eq!(schedule.after_run(ran, ran + RUN_CATCH + 1, false), None);
+        // Seeking calm wouldn't have: the reading was 23 minutes ago, but
+        // that waits for calm, which a wrist that has just run isn't.
+        assert_eq!(schedule.seek(false), Some(239_557 + SEEK_AFTER));
+
+        // The try reads: that's it for this run, and the schedule
+        // follows the recovery from there.
+        let mut read = schedule.clone();
+        read.ended(ran + 70, 14, Outcome::Reading(141), true, awake(60));
+        assert_eq!(read.after_run(ran, ran + 70, false), None);
+        assert_eq!(read.after_run(ran, ran + 150, false), None);
+        assert_eq!(
+            read.due(0, false),
+            (ran + 70 + ELEVATED_INTERVAL, Why::Elevated)
+        );
+        // Until the next run.
+        assert_eq!(read.after_run(ran + 600, ran + 620, false), Some(ran + 600));
+
+        // The try fails, the wrist busy: another, a minute on, if that's
+        // within the three minutes.
+        let mut failed = schedule.clone();
+        failed.ended(ran + 74, 20, Outcome::NoReading, true, awake(60));
+        assert_eq!(
+            failed.after_run(ran, ran + 74, false),
+            Some(ran + 74 + RUN_GAP)
+        );
+        failed.ended(ran + 160, 20, Outcome::NoReading, true, awake(10));
+        assert_eq!(failed.after_run(ran, ran + 160, false), None);
+
+        // A reading from a look at the clock face counts as any.
+        let mut looked = schedule.clone();
+        looked.ended(ran + 30, 12, Outcome::Reading(150), false, awake(60));
+        assert_eq!(looked.after_run(ran, ran + 40, false), None);
+        // A look without one changes nothing but the budget.
+        let mut glanced = schedule.clone();
+        glanced.ended(ran + 30, 5, Outcome::NoReading, false, awake(60));
+        assert_eq!(glanced.after_run(ran, ran + 40, false), Some(ran));
+    }
+
+    /// A session that ended before the pace last held holds nothing
+    /// back: a try of the schedule's own that failed mid-run, seconds
+    /// before the running stopped, isn't a try at the run's end.
+    #[test]
+    fn a_try_that_failed_during_the_run_does_not_delay_the_one_after() {
+        let mut schedule = before_the_run();
+        let ran = 240_955;
+        schedule.ended(ran - 4, 20, Outcome::NoReading, true, awake(60));
+        assert_eq!(schedule.after_run(ran, ran + 10, false), Some(ran));
+        // Nor does a calm failure from before the run stop it: what was
+        // missing then was a pulse to see, which a run brings.
+        let mut schedule = before_the_run();
+        schedule.ended(ran - 300, 30, Outcome::CalmNoReading, true, awake(0));
+        assert_eq!(schedule.seek(false), None);
+        assert_eq!(schedule.after_run(ran, ran + 10, false), Some(ran));
+    }
+
+    /// Where a try after a run wouldn't help, there's none: asleep, on
+    /// the charger and just off it, off the wrist, and after a try that
+    /// failed though the wrist was calm.
+    #[test]
+    fn a_run_is_not_followed_up_where_it_would_not_help() {
+        let ran = 240_955;
+        let schedule = before_the_run();
+        assert_eq!(schedule.after_run(ran, ran + 10, true), None);
+
+        // A try that found the wrist calm and no pulse: not short of
+        // stillness.
+        let mut calm = schedule.clone();
+        calm.ended(ran + 60, 30, Outcome::CalmNoReading, true, awake(60));
+        assert_eq!(calm.after_run(ran, ran + 120, false), None);
+
+        // No skin: in a pocket, or a bag, where a watch counts steps too.
+        let mut off = schedule.clone();
+        off.ended(ran + 20, 4, Outcome::OffWrist, true, awake(60));
+        assert_eq!(off.after_run(ran, ran + 90, false), None);
+        let mut off = schedule.clone();
+        off.ended(ran - 500, 4, Outcome::OffWrist, true, awake(60));
+        assert_eq!(off.after_run(ran, ran + 10, false), None);
+
+        // The charger.
+        let mut charging = schedule.clone();
+        assert_eq!(charging.charger(ran + 5, true), Charger::Arrived);
+        assert_eq!(charging.after_run(ran, ran + 10, false), None);
+        assert_eq!(
+            charging.charger(ran + 20, false),
+            Charger::Left(CHARGER_SETTLE)
+        );
+        assert_eq!(charging.after_run(ran, ran + 25, false), None);
+        assert_eq!(
+            charging.charger(ran + 20 + CHARGER_SETTLE, false),
+            Charger::Away
+        );
+        // Off it, the schedule started over as from a session then.
+        assert_eq!(
+            charging.after_run(ran, ran + 40, false),
+            Some(ran + 20 + RUN_GAP)
+        );
+    }
+
+    /// The budget holds a try after a run back as it does any background
+    /// session, and if it won't hold one within the three minutes, there
+    /// is none.
+    #[test]
+    fn a_try_after_a_run_waits_for_the_budget() {
+        let ran = 240_955;
+        let mut schedule = before_the_run();
+        // A long look at the clock face, in a hand, leaves 10 s of it:
+        // the 20 more that a session needs take four minutes to earn.
+        let left = schedule.budget(ran - 10);
+        schedule.ended(ran - 10, left - 10, Outcome::NoReading, false, awake(0));
+        assert_eq!(schedule.after_run(ran, ran + 30, false), None);
+        // 22 s left: the 8 more take a minute and a half.
+        let mut schedule = before_the_run();
+        schedule.ended(ran - 10, left - 22, Outcome::NoReading, false, awake(0));
+        let from = schedule.after_run(ran, ran + 30, false).expect("in time");
+        assert!((ran + 60..ran + 100).contains(&from), "{}", from - ran);
+        assert!(schedule.budget(from) >= SESSION_RESERVE);
+        assert!(schedule.budget(from - 12) < SESSION_RESERVE);
+    }
+
+    /// What a run can cost: every try `Schedule::after_run` allows,
+    /// started the second it may and failing on a busy wrist. Three,
+    /// with tries of the 20 s a hopeless one takes or the 30 s of one
+    /// that runs out; four if they took no time at all.
+    #[test]
+    fn a_run_gets_only_so_many_tries() {
+        let tries = |seconds: u32| {
+            let mut schedule = before_the_run();
+            let ran = 240_955;
+            let (mut now, mut starts) = (ran, Vec::new());
+            while let Some(from) = schedule.after_run(ran, now, false) {
+                now = now.max(from);
+                if schedule.after_run(ran, now, false).is_none() {
+                    break;
+                }
+                starts.push(now - ran);
+                now += seconds;
+                schedule.ended(now, seconds, Outcome::NoReading, true, awake(10));
+            }
+            starts
+        };
+        assert_eq!(tries(20), [0, 80, 160]);
+        assert_eq!(tries(30), [0, 90, 180]);
+        assert_eq!(tries(0), [0, 60, 120, 180]);
+        assert_eq!(1 + RUN_CATCH / RUN_GAP, 4);
+    }
+
+    /// The sealed watch's accelerometer polls around its wearer's run of
+    /// 2026-11-28, from its field log (`tmp/fieldlog-1128`): each poll's
+    /// movement and new steps, from uptime 240,750.4 s (13:58:40 local),
+    /// a poll every 2.0105 s. The run is polls 57 to 95, 13:59:37 to
+    /// 14:00:53; the session the schedule got round to started at
+    /// 241,141.8 (14:04:13) and read 118 BPM at 241,156.1.
+    #[rustfmt::skip]
+    const RUN_1128: [(u16, u8); 210] = [
+        (1558, 0), (750, 0), (549, 0), (1378, 0), (493, 0), (650, 0),
+        (614, 0), (747, 0), (906, 0), (622, 0), (1158, 0), (871, 0),
+        (1057, 0), (1324, 0), (1311, 0), (1473, 0), (7263, 6), (5991, 0),
+        (5592, 0), (2824, 0), (1585, 0), (916, 0), (4137, 8), (5699, 0),
+        (1103, 0), (3015, 0), (3212, 0), (2677, 0), (2992, 0), (2240, 0),
+        (2315, 0), (2591, 0), (447, 0), (277, 0), (224, 0), (413, 0),
+        (527, 0), (680, 0), (715, 0), (1746, 0), (324, 0), (2286, 0),
+        (4431, 0), (2070, 8), (441, 0), (1796, 0), (2395, 0), (365, 0),
+        (1001, 0), (678, 0), (453, 0), (339, 0), (532, 0), (259, 0),
+        (2688, 0), (4259, 6), (4118, 4), (9797, 4), (15626, 6), (9600, 4),
+        (11574, 4), (16371, 6), (17791, 4), (15858, 6), (16309, 6), (17234, 6),
+        (16367, 4), (16053, 6), (17390, 6), (14812, 6), (16096, 6), (14149, 4),
+        (17730, 6), (16016, 6), (16603, 6), (16661, 6), (15948, 4), (17252, 6),
+        (15442, 6), (16312, 6), (15324, 4), (16192, 6), (15872, 6), (15207, 6),
+        (14425, 4), (16073, 6), (16605, 6), (15795, 6), (16863, 6), (14225, 4),
+        (15111, 6), (15052, 6), (16088, 6), (15232, 4), (15410, 6), (9063, 4),
+        (2220, 4), (2688, 4), (3122, 4), (3513, 4), (5266, 4), (6298, 4),
+        (4883, 4), (2880, 4), (2052, 2), (1150, 2), (1558, 0), (2751, 0),
+        (2302, 0), (1351, 0), (2100, 0), (3780, 0), (2652, 6), (2857, 4),
+        (2998, 2), (4513, 0), (2745, 0), (2508, 0), (5459, 0), (2051, 0),
+        (3266, 0), (3477, 0), (2698, 0), (3387, 0), (1415, 0), (1375, 0),
+        (1585, 0), (1426, 0), (1371, 0), (1422, 0), (1599, 0), (1251, 0),
+        (1535, 0), (1318, 0), (1588, 0), (1437, 0), (923, 0), (277, 0),
+        (526, 0), (1721, 0), (1355, 0), (701, 0), (999, 0), (1104, 0),
+        (1133, 0), (1774, 0), (2166, 0), (2555, 0), (6785, 6), (3570, 0),
+        (984, 0), (923, 0), (3520, 0), (4805, 0), (2442, 0), (5251, 0),
+        (6954, 6), (7336, 4), (1898, 4), (2460, 2), (3616, 2), (784, 0),
+        (1415, 0), (4677, 0), (7098, 0), (6654, 6), (4016, 2), (1791, 4),
+        (3319, 4), (2380, 2), (2486, 4), (2332, 2), (1975, 2), (1559, 0),
+        (1828, 0), (3098, 0), (1711, 0), (2337, 0), (1367, 0), (1515, 6),
+        (1256, 2), (812, 0), (2677, 0), (1337, 0), (3282, 0), (4475, 0),
+        (4214, 0), (4413, 0), (3708, 0), (3239, 0), (2765, 6), (1060, 0),
+        (2231, 0), (2456, 0), (3165, 0), (929, 0), (235, 0), (984, 0),
+        (1585, 0), (696, 0), (908, 0), (1707, 0), (2549, 0), (2815, 0),
+        (2544, 0), (2861, 0), (2248, 0), (3183, 0), (3507, 0), (3571, 0),
+    ];
+
+    /// `heart::CALM` and `heart::MOTION_LIMIT`: the movement a session
+    /// waits to start under, and the most a window may mostly have.
+    const CALM: u16 = 150;
+    const MOTION_LIMIT: u16 = 1500;
+
+    /// The run of 2026-11-28 13:59, replayed from the sealed watch's own
+    /// polls as `activity` and `heart` go through them: the pace is found
+    /// during the run, and the first try starts at 14:02:02, 68 s after
+    /// the run stopped and 132 s before the session the watch got round
+    /// to then (which read 118 BPM, the peak gone). Wherever the pace's
+    /// ten-second buckets happen to fall.
+    #[test]
+    fn the_run_of_november_28th_gets_its_try_two_minutes_sooner() {
+        // Uptimes, in seconds: the first poll, the run's last, and the
+        // session the log has.
+        let at = |poll: usize| 240_750 + (poll as u32 * 20_105 + 4_000) / 10_000;
+        let (stopped, logged) = (at(95), 241_141);
+        for phase in 0..usize::from(PACE_BUCKET_POLLS) {
+            let schedule = before_the_run();
+            let mut steps = Pace::new();
+            // The buckets' phase: polls before the log's first.
+            for _ in 0..phase {
+                assert_eq!(steps.poll(0), None);
+            }
+            let (mut calm, mut settled) = (0u8, 0u8);
+            let (mut found, mut ran, mut started) = (None, None, None);
+            for (poll, &(movement, new_steps)) in RUN_1128.iter().enumerate() {
+                let now = at(poll);
+                let run = |n: u8, counts: bool| if counts { n.saturating_add(1) } else { 0 };
+                calm = run(calm, movement <= CALM);
+                settled = run(settled, new_steps == 0 && movement <= MOTION_LIMIT);
+                if steps.poll(u32::from(new_steps)).is_some() {
+                    found.get_or_insert(now);
+                    ran = Some(now);
+                }
+                // As `heart` looks: the schedule's own session isn't due
+                // and calm yet, so the only start is the one after a run.
+                let (due, _) = schedule.due(30, false);
+                let own = now >= due && schedule.start(now, due, calm) != Start::Wait;
+                let after = ran
+                    .and_then(|ran| schedule.after_run(ran, now, false))
+                    .is_some_and(|from| now >= from && settled >= START_CALM_POLLS);
+                if started.is_none() && (own || after) {
+                    assert!(after && !own, "the schedule's own, at {now}");
+                    // On a busy wrist: it was never calm.
+                    assert!(calm < START_CALM_POLLS);
+                    started = Some(now);
+                }
+            }
+            let (found, ran, started) = (
+                found.expect("a run"),
+                ran.expect("a run"),
+                started.expect("a try"),
+            );
+            // Found while still running, 50-60 s in.
+            assert!((at(57) + 50..=stopped).contains(&found), "{found}");
+            // The pace stops holding within half a minute of the run
+            // (the wearer walked on for 20 s).
+            assert!((stopped..=stopped + 30).contains(&ran), "{ran}");
+            // The try: at 14:02:02, whatever the phase.
+            assert_eq!(started, at(129));
+            assert_eq!(started, 241_009);
+            assert_eq!(started - stopped, 68);
+            assert_eq!(logged - started, 132);
+            assert!(started - ran <= 70, "{}", started - ran);
+
+            // Had the schedule's own try come first (it was due 12 s
+            // later, and then waited two minutes for calm), there would
+            // have been none after it for this run: it read.
+            let mut schedule = schedule;
+            schedule.ended(241_156, 14, Outcome::Reading(118), true, awake(60));
+            assert_eq!(schedule.after_run(ran, 241_156, false), None);
+        }
+    }
+
     /// Asleep, a reading is overdue after the same half hour: a night's
     /// failures (a restless spell, a faint pulse) back off 5 and 10
     /// minutes, then retry every 5 rather than waiting 20.
@@ -2204,7 +2591,9 @@ mod proofs {
             Why::Rest => assert!(read && !asleep && !moved && at <= last + MAX_INTERVAL),
             Why::Retry => assert!(!read),
             Why::Overdue => assert!(!read && outcome != Outcome::OffWrist),
-            Why::Calm => unreachable!("only `heart` says so, of a sought session"),
+            Why::Calm | Why::Ran => {
+                unreachable!("only `heart` says so, of a session it started by itself")
+            }
         }
         assert!(read || !moved || at <= last + MAX_INTERVAL);
         if outcome == Outcome::CalmNoReading {
@@ -2700,7 +3089,9 @@ mod proofs {
                 assert!(!read && outcome != Outcome::OffWrist);
                 assert!(at >= now + OVERDUE_RETRY && at < now + MAX_FAILED_INTERVAL);
             }
-            Why::Calm => unreachable!("only `heart` says so, of a sought session"),
+            Why::Calm | Why::Ran => {
+                unreachable!("only `heart` says so, of a session it started by itself")
+            }
         }
         if why != Why::Budget {
             assert!(read || !moved || at <= now + MAX_INTERVAL);
@@ -2966,6 +3357,123 @@ mod proofs {
             matches!(outcome, Outcome::Reading(_)) && from <= later,
             "sought, after a reading"
         );
+    }
+
+    /// From any consistent state, and a session after it: a run is never
+    /// followed up asleep; and when it is, only within `RUN_CATCH` of
+    /// when its pace last held, with no reading since, not after a
+    /// session since that found no skin or failed on a calm wrist, no
+    /// sooner than `RUN_GAP` after a session since, and not before the
+    /// budget holds a session's worth (at any time from then on, as
+    /// nothing but a session spends it).
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn a_run_is_only_followed_up_soon_unread_apart_and_within_the_budget() {
+        let mut schedule = any_consistent();
+        let (now, ran, later): (u32, u32, u32) = kani::any();
+        kani::assume(schedule.as_of() <= now && now <= later && later < UPTIME);
+        kani::assume(ran <= later);
+        assert!(schedule.after_run(ran, later, true).is_none());
+        // A session, so that the times it's counted from are known.
+        let (outcome, background, before) = any_end();
+        schedule.ended(now, kani::any(), outcome, background, before);
+        let Some(from) = schedule.after_run(ran, later, false) else {
+            return;
+        };
+        assert!(ran <= from && from <= ran + RUN_CATCH);
+        assert!(later <= ran + RUN_CATCH);
+        // A reading, whoever was looking: only a run after it counts.
+        if matches!(outcome, Outcome::Reading(_)) {
+            assert!(now < ran);
+        }
+        // No skin: not until a session says otherwise.
+        assert!(!(background && outcome == Outcome::OffWrist));
+        let counted = background || matches!(outcome, Outcome::Reading(_));
+        if counted && now >= ran {
+            assert!(from >= now + RUN_GAP);
+            assert!(outcome == Outcome::NoReading);
+        }
+        if from <= later {
+            assert!(schedule.budget(later) >= SESSION_RESERVE);
+        }
+        kani::cover!(
+            counted && now >= ran && from <= later,
+            "a second try, after one that failed"
+        );
+        kani::cover!(
+            outcome == Outcome::CalmNoReading && background && from == ran,
+            "a calm failure before the run"
+        );
+        kani::cover!(from > ran && now < ran, "held back by the budget");
+    }
+
+    /// From any consistent state: a run gets four tries at the very
+    /// most, however long each takes and however it fails (`heart`
+    /// starts one only at or after the time `Schedule::after_run` gives,
+    /// and tells the schedule of its end).
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_run_is_followed_by_four_tries_at_most() {
+        let mut schedule = any_consistent();
+        let ran: u32 = kani::any();
+        let mut now = schedule.as_of();
+        kani::assume(now < UPTIME && ran < UPTIME);
+        let mut tries = 0u8;
+        for _ in 0..5 {
+            let (start, end): (u32, u32) = kani::any();
+            kani::assume(now <= start && start <= end && end < UPTIME);
+            let allowed = schedule
+                .after_run(ran, start, false)
+                .is_some_and(|from| from <= start);
+            if !allowed {
+                break;
+            }
+            tries += 1;
+            let outcome = match kani::any::<u8>() % 3 {
+                0 => Outcome::NoReading,
+                1 => Outcome::CalmNoReading,
+                _ => Outcome::OffWrist,
+            };
+            let before = Before {
+                active_polls: kani::any(),
+                stepless_polls: kani::any(),
+                asleep: false,
+            };
+            schedule.ended(end, kani::any(), outcome, true, before);
+            now = end;
+        }
+        assert!(u32::from(tries) <= 1 + RUN_CATCH / RUN_GAP);
+        kani::cover!(tries == 4, "four tries");
+        kani::cover!(tries == 1, "one try");
+    }
+
+    /// Whatever the step counter says at each poll: the pace is only
+    /// reported as a bucket ends, as `RUN_STEPS` or more, and never as
+    /// more steps than the polls of the last minute had (nor than a
+    /// wrist could take in it); and nothing overflows.
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn a_run_is_no_more_steps_than_were_taken() {
+        const POLLS: usize = 3 * PACE_BUCKET_POLLS as usize;
+        let mut pace = Pace::new();
+        let mut taken = 0u64;
+        let mut ran = None;
+        for poll in 0..POLLS {
+            let steps: u32 = kani::any();
+            taken += u64::from(steps);
+            let at_pace = pace.poll(steps);
+            if at_pace.is_some() {
+                assert!((poll + 1) % usize::from(PACE_BUCKET_POLLS) == 0);
+                ran = at_pace;
+            }
+        }
+        if let Some(minute) = ran {
+            assert!(minute >= RUN_STEPS);
+            assert!(u64::from(minute) <= taken);
+            assert!(usize::from(minute) <= POLLS * usize::from(PACE_POLL_MOST));
+        }
+        kani::cover!(ran == Some(RUN_STEPS), "a run, just");
+        kani::cover!(ran.is_none() && taken > 1000, "bursts that aren't a run");
     }
 
     /// From any consistent state: a session takes its LED seconds out of

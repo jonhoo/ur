@@ -972,7 +972,8 @@ Some host-test crates replay decoded logs, to tune against real wrists:
     `Elevated`, `Retry`, `Overdue`, `Budget`, `First`; or `Calm`, from
     0.11.3-rc.5, for a session that wasn't due but took a calm moment
     because no reading had come for 20 minutes, see `heart_schedule`'s
-    "Seeking calm"); `calm` or `busy`
+    "Seeking calm"; or `Ran`, after 0.12.2-rc.1, for one that took the
+    wrist's first settled moment after a run, see below); `calm` or `busy`
     is whether it found the calm wrist it waited `N` s for (a busy one
     also has the `busy start` line); and `M` of 30 or more means a
     reading was overdue. (`Why::Overdue` alone doesn't: it only marks a
@@ -993,6 +994,21 @@ Some host-test crates replay decoded logs, to tune against real wrists:
   - **When, against the phone's buckets:** asleep, sessions should start
     4 minutes into each UTC-aligned 5 minutes (`heart_schedule::in_phase`);
     the log's `clock:` lines date them.
+  - **After a run** (after 0.12.2-rc.1; see `heart_schedule`'s "After a
+    run"): `heart: running pace (N steps in a minute)` when the last
+    60 s first had 150 steps or more, once a run (not again until the
+    pace has been gone for three minutes). The try it leads to is a
+    session like any other, `heart: due (Ran); … ; busy start after N s,
+    …`, where `N` is the seconds since the pace last held, not a wait
+    for calm (`calm` or `busy` is how the wrist was, as ever: settled is
+    all that try waits for); and it ends on the usual lines. So whether
+    the peak was caught is the `running pace` line, a `due (Ran)` within
+    three minutes or so of it, and that session's `N BPM after S s`. A
+    `running pace` line with no `due (Ran)` after it is a wrist that
+    didn't settle within three minutes of the pace (the polls' steps
+    and movement say: three in a row with no steps and movement of 1500
+    or less), a reading that came first, a workout under way, or the
+    budget.
 
   And of every workout (0.11.3-rc.5 on; see `workout`, and `heart`'s
   "Through a workout"):
