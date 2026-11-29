@@ -2038,9 +2038,9 @@ pub async fn activity_task(i2c: Device) {
                         "workout: started, {} (steps {=u16}, {=u16}, {=u16}; {=u8}/10 min moving; the ten averaged movement {=u16}, {=u16} steps)",
                         kind, a.steps, b.steps, c.steps, working, movement, steps
                     ),
-                    // A walk within an effort, or (rarely: its last
-                    // minutes must make one by themselves) the effort a
-                    // walk ends in: the same workout.
+                    // A walk within an effort: the same workout. (No
+                    // effort follows a walk without minutes of neither in
+                    // between: see `workout::hard_since_walking`.)
                     (Some(_), Some(kind)) => info!(
                         "workout: now {} (steps {=u16}, {=u16}, {=u16}; {=u8}/10 min moving; the ten averaged movement {=u16}, {=u16} steps)",
                         kind, a.steps, b.steps, c.steps, working, movement, steps

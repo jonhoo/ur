@@ -348,7 +348,9 @@ pub const NO_WALK: u8 = WINDOW as u8;
 /// A walk takes over from an effort, as the better description. When it
 /// ends, an effort only follows if the minutes since the walking would
 /// start one by themselves (see [`hard_since_walking`]): the walk's own
-/// minutes move as hard as any effort's, and aren't one.
+/// minutes move as hard as any effort's, and aren't one. Those are its
+/// minutes at pace and, while it's under way, the slower ones that keep
+/// it so.
 pub fn detect(
     current: Option<Kind>,
     since_walk: &mut u8,
@@ -357,9 +359,12 @@ pub fn detect(
 ) -> Option<Kind> {
     let last = |minutes: usize| &recent[WINDOW - minutes..];
     let walking = last(WALK_MINUTES).iter().all(|m| m.steps >= WALK_STEPS);
+    // A walk under way goes on for as long as its steps do: the minute
+    // that keeps it from pausing is as much the walk's as its first three.
+    let still_walking = current == Some(Kind::Walk) && recent[WINDOW - 1].steps >= WALK_END_STEPS;
     // Before anything else, asleep or not: a minute has passed, and which
     // minutes were walked doesn't hang on what's made of them.
-    *since_walk = if walking {
+    *since_walk = if walking || still_walking {
         0
     } else {
         since_walk.saturating_add(1).min(NO_WALK)
@@ -403,7 +408,9 @@ pub fn detect(
 /// at [`EFFORT_MOVEMENT`] or more among the latest `since_walk`, which are
 /// the minutes since the wearer last walked. Walking is [`WALK_MINUTES`]
 /// in a row at [`WALK_STEPS`] or more (what [`detect`] calls walking, and
-/// [`detect`] is what keeps `since_walk`). With [`NO_WALK`], all ten count.
+/// [`detect`] is what keeps `since_walk`), and from there on every minute
+/// at [`WALK_END_STEPS`] or more for as long as that walk is under way:
+/// the minutes that keep it from ending. With [`NO_WALK`], all ten count.
 ///
 /// Why: a walk's minutes are at 3000-6000, well over [`EFFORT_MOVEMENT`],
 /// so counting them let a walk end as an effort: as its steps stopped,
@@ -434,6 +441,20 @@ pub fn detect(
 /// isn't asked about, as when the clock is set ahead, isn't counted, so
 /// that fewer minutes count for a while: towards not starting.)
 ///
+/// Why a walk's slower minutes are the walk's too: that walk's minutes
+/// of slowing down were an effort without its help, nearly wherever the
+/// minutes are cut but where the watch cut them. With the same polls cut
+/// 4 to 36 s later, all eight or nine of them are hard (2060 or more),
+/// and the walk ended as an effort at 9 of 15 cuts 4 s apart, however
+/// well the minutes at pace were remembered. They had 4-72 steps each,
+/// most of them 20-60: a walk that has slowed, which is what [`detect`]
+/// says of them too, since it keeps a walk going until three minutes in
+/// a row are under [`WALK_END_STEPS`]. So what keeps the walk going is
+/// what's left out, and that walk is a walk at all 15 cuts. Its pauses
+/// still count (the minutes under [`WALK_END_STEPS`] that end it, or
+/// would have): hard work after a walk has few steps, and those are its
+/// first minutes.
+///
 /// Why this rule and not a simpler one:
 ///
 /// - Leaving out every minute at [`WALK_STEPS`] or more, in a run or not,
@@ -447,21 +468,27 @@ pub fn detect(
 ///   that strength session altogether: one minute of 128 steps sits in
 ///   the middle of the nine hard ones that started it.
 ///
-/// This one changes nothing unless three walking minutes in a row ended
-/// among the last ten, which is to say unless a walk was under way in
-/// them. On those logs no effort that wasn't a walk's tail starts or ends
-/// differently. Of the six walks that ended as efforts, four now simply
-/// end; one is followed 21 minutes later by an effort of its own (its
-/// hard minutes came after the walk); and one still hands over: its last
-/// eleven minutes were stop-and-go (22-114 steps, never three at pace)
-/// and then stepless, all but one of them hard, which is an effort by
-/// any reading of the rule.
+/// This one changes nothing unless a walk was under way among the last
+/// ten minutes. On those logs, and those of 2026-11-07 to 28, no effort
+/// that wasn't a walk's tail starts or ends differently. Of the six walks
+/// that ended as efforts, five now simply end, and one is followed 21
+/// minutes later by an effort of its own (its hard minutes came after the
+/// walk). One of the five handed over until 0.12.2-rc.1, as an effort "by
+/// any reading of the rule": on 2026-11-17 a walk's last nine minutes
+/// were stop-and-go (22-114 steps, never three at pace), and five hard
+/// ones with hardly a step followed. With the stop-and-go the walk's,
+/// five aren't eight; the effort they made lasted twelve minutes, ten of
+/// them after its last hard one.
 ///
 /// The price: hard work straight after a walk (walking to the gym, then
 /// lifting) takes its own eight minutes of ten to be found, where the
 /// walk's minutes used to vouch for it at once; and an effort that a walk
 /// interrupts doesn't resume as the walk ends, but is found afresh. Up to
 /// eight minutes of an effort's readings, against a tail on every walk.
+/// And hard work on the move after a walk, at [`WALK_END_STEPS`] a minute
+/// or more with never three minutes' pause, isn't found until the walk
+/// has ended and eight minutes more; the logs have none that is known to
+/// be exercise.
 pub fn hard_since_walking(recent: &[Minute; WINDOW], since_walk: u8) -> usize {
     recent[WINDOW - usize::from(since_walk.min(NO_WALK))..]
         .iter()

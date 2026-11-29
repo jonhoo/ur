@@ -226,6 +226,12 @@ mod tests {
         steps: 12,
         movement: 2600,
     };
+    /// Stop and go: steps enough to keep a walk going, at no walking
+    /// pace, and the arm as busy as lifting.
+    const SHUFFLING: Minute = Minute {
+        steps: 50,
+        movement: 2600,
+    };
 
     /// Runs `minutes` through [`detect`] from no workout, after a still
     /// window; what it said after each.
@@ -576,21 +582,57 @@ mod tests {
         assert!(said[7..22].iter().all(|&kind| kind == Some(Kind::Walk)));
         assert!(said[22..27].iter().all(Option::is_none), "{said:?}");
         assert!(said[27..].iter().all(|&kind| kind == Some(Kind::Effort)));
-        // A walk that slows to a stop-and-go shuffle and never pauses
-        // (so it's still under way) hands over directly once that's so.
-        let shuffling = Minute {
-            steps: 50,
-            movement: 2600,
-        };
+        // A walk that slows to a stop-and-go shuffle and never pauses is
+        // still under way, and the shuffle is the walk's, hard as it is:
+        // the effort is found eight minutes after that.
         let day = [
             repeat(WALKING, 10),
-            repeat(shuffling, 8),
-            repeat(LIFTING, 5),
+            repeat(SHUFFLING, 8),
+            repeat(LIFTING, 12),
         ]
         .concat();
         let said = run(&day);
         assert!(said[2..20].iter().all(|&kind| kind == Some(Kind::Walk)));
-        assert!(said[20..].iter().all(|&kind| kind == Some(Kind::Effort)));
+        assert!(said[20..25].iter().all(Option::is_none), "{said:?}");
+        assert!(said[25..].iter().all(|&kind| kind == Some(Kind::Effort)));
+    }
+
+    #[test]
+    fn a_walks_slower_minutes_are_the_walks() {
+        // Slowing down for as long as an effort takes to start, and then
+        // sitting down: a walk, and nothing after it.
+        let day = [
+            repeat(DESK, 5),
+            repeat(WALKING, 5),
+            repeat(SHUFFLING, 9),
+            repeat(DESK, 10),
+        ]
+        .concat();
+        let said = run(&day);
+        assert!(said[7..21].iter().all(|&kind| kind == Some(Kind::Walk)));
+        assert!(said[21..].iter().all(Option::is_none), "{said:?}");
+        assert_eq!(counted(&day[..19]), 0);
+        // A red light among them is the walk's too, once the walk goes
+        // on; what follows the last minute that kept it going is not.
+        let day = [
+            repeat(WALKING, 3),
+            [SHUFFLING, LIFTING, LIFTING, SHUFFLING].to_vec(),
+        ]
+        .concat();
+        assert_eq!(counted(&day), 0);
+        let day = [day, repeat(LIFTING, 2)].concat();
+        assert_eq!(counted(&day), 2);
+        // The same shuffle with no walk before it is no walk's: it counts
+        // as it always did (the errand of 2026-11-24 is still an effort).
+        let day = [repeat(DESK, 5), repeat(SHUFFLING, 9)].concat();
+        assert_eq!(counted(&day), 9);
+        assert_eq!(run(&day).last(), Some(&Some(Kind::Effort)));
+        // Nor a walk's that has ended: three minutes' pause, and steps at
+        // a shuffle's rate are hard minutes like any others.
+        let day = [repeat(WALKING, 5), repeat(DESK, 3), repeat(SHUFFLING, 8)].concat();
+        let said = run(&day);
+        assert_eq!(said[7], None);
+        assert_eq!(said.last(), Some(&Some(Kind::Effort)));
     }
 
     #[test]
@@ -645,7 +687,7 @@ mod tests {
         // Whatever the minutes: every sequence of nine of these four
         // kinds, after a walk and after none. As a walk slid out of the
         // window, its minutes used to come back into the count.
-        let kinds = [STILL, POTTERING, WALKING, LIFTING];
+        let kinds = [STILL, SHUFFLING, WALKING, LIFTING];
         for lead in [repeat(STILL, 3), repeat(WALKING, 4)] {
             for pattern in 0..4usize.pow(9) {
                 let mut recent = [STILL; WINDOW];
@@ -707,13 +749,50 @@ mod tests {
             "{said:?}"
         );
         assert!(said[22..].iter().all(Option::is_none), "{said:?}");
-        // What the watch's line would have said as the walk ended: seven
-        // of the eight minutes since the walking, not nine of ten.
+        // What the watch's line would have said as the walk ended: two
+        // of the three minutes since it last kept going, not nine of ten.
         let minutes: Vec<Minute> = WALK_EDGE[..23]
             .iter()
             .map(|&(movement, steps)| Minute { steps, movement })
             .collect();
-        assert_eq!(counted(&minutes), 7);
+        assert_eq!(counted(&minutes), 2);
+    }
+
+    /// The same polls with each minute cut 20 s later. The walk is six
+    /// minutes at pace (from index 9), and all eight minutes of slowing
+    /// down are hard: an effort by themselves as the walk ends (22), were
+    /// they not the walk's. So it was at 9 of 15 cuts 4 s apart.
+    #[rustfmt::skip]
+    const WALK_EDGE_CUT_LATER: [(u16, u16); 36] = [
+        (98, 0), (247, 0), (693, 0), (485, 0), (327, 0), (586, 0),
+        (512, 0), (569, 0), (488, 0), (4177, 88), (5522, 114), (5118, 118),
+        (4757, 114), (5162, 118), (4222, 80), (3560, 34), (3232, 34), (3087, 44),
+        (4586, 52), (2989, 56), (3659, 8), (2394, 22), (2389, 22), (1145, 0),
+        (931, 6), (362, 0), (1400, 8), (1653, 6), (1604, 6), (1560, 8),
+        (1889, 6), (1820, 8), (1755, 0), (1837, 6), (4277, 8), (1591, 16),
+    ];
+
+    #[test]
+    fn a_walk_that_slows_down_hard_ends_as_a_walk() {
+        let said = replay(&WALK_EDGE_CUT_LATER);
+        assert!(said[..11].iter().all(Option::is_none));
+        assert!(
+            said[11..22].iter().all(|&kind| kind == Some(Kind::Walk)),
+            "{said:?}"
+        );
+        assert!(said[22..].iter().all(Option::is_none), "{said:?}");
+        // The eight minutes since the walk's last at pace are all hard;
+        // the three since it last kept going are what count.
+        assert!(
+            WALK_EDGE_CUT_LATER[15..23]
+                .iter()
+                .all(|&(movement, steps)| movement >= EFFORT_MOVEMENT && steps < WALK_STEPS)
+        );
+        let minutes: Vec<Minute> = WALK_EDGE_CUT_LATER[..23]
+            .iter()
+            .map(|&(movement, steps)| Minute { steps, movement })
+            .collect();
+        assert_eq!(counted(&minutes), 3);
     }
 
     // ------------------------------------------------------------------
@@ -950,25 +1029,29 @@ mod proofs {
 
     /// A walk's minutes never count towards an effort, wherever in the
     /// window they are: from any window, any workout and any memory, once
-    /// a minute ends [`WALK_MINUTES`] of walking, no effort is under way
-    /// after any of the next [`EFFORT_MINUTES`] - 1 minutes, whatever they
-    /// hold, asleep or not. The hard minutes that start one are all the
-    /// wearer's since. (Up to 0.12.2-rc.1 two minutes of a walk at the
-    /// window's start made nine hard minutes of seven: see
+    /// a minute is a walk's (it leaves a walk under way, with the steps to
+    /// keep one going: the third at pace, or a slower one in a walk), no
+    /// effort is under way after any of the next [`EFFORT_MINUTES`] - 1
+    /// minutes, whatever they hold, asleep or not. The hard minutes that
+    /// start one are all the wearer's since. (Up to 0.12.2-rc.1 two
+    /// minutes of a walk at the window's start made nine hard minutes of
+    /// seven, and a walk's slower minutes counted: see
     /// `hard_since_walking`.)
     #[kani::proof]
     #[kani::unwind(11)]
     fn no_effort_starts_on_a_walks_minutes() {
         let mut recent = any_window();
         let mut since_walk: u8 = kani::any();
-        kani::assume(
-            recent[WINDOW - WALK_MINUTES..]
-                .iter()
-                .all(|m| m.steps >= WALK_STEPS),
-        );
-        let mut current = detect(any_kind(), &mut since_walk, &recent, false);
-        assert_eq!(current, Some(Kind::Walk));
+        let was = any_kind();
+        let mut current = detect(was, &mut since_walk, &recent, false);
+        kani::assume(current == Some(Kind::Walk));
+        kani::assume(recent[WINDOW - 1].steps >= WALK_END_STEPS);
         assert_eq!(since_walk, 0);
+        kani::cover!(
+            was == Some(Kind::Walk) && recent[WINDOW - 1].steps < WALK_STEPS,
+            "a slower minute of a walk"
+        );
+        kani::cover!(was.is_none(), "a walk's third minute at pace");
         let mut hard = 0;
         for _ in 0..EFFORT_MINUTES - 1 {
             let minute = Minute {
