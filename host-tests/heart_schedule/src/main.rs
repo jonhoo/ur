@@ -660,6 +660,68 @@ mod tests {
         assert_eq!(schedule.resting(), (67, 0));
     }
 
+    /// The estimates a reset would otherwise lose are taken up again,
+    /// and readings carry on from them: no two readings needed to start,
+    /// and the first is judged against them. (A sealed watch at 54 was
+    /// updated half an hour after a gym session, started over at 74 from
+    /// the two readings that came next, and hid every reading under 89
+    /// for hours.)
+    #[test]
+    fn restored_resting_estimates_are_tracked_from() {
+        let mut schedule = Schedule::new();
+        schedule.restore_resting(54, 50);
+        assert_eq!(schedule.resting(), (54, 50));
+        // The readings after the gym: elevated, as they are, and each
+        // only a beat's worth of rest.
+        schedule.ended(100, 13, Outcome::Reading(75), true, awake(0));
+        assert_eq!(schedule.due(0, false).1, Why::Elevated);
+        assert_eq!(schedule.resting(), (55, 50));
+        schedule.ended(400, 13, Outcome::Reading(73), true, awake(0));
+        assert_eq!(schedule.resting(), (56, 50));
+        // Back at rest, it comes down by a quarter of the gap.
+        schedule.ended(700, 13, Outcome::Reading(52), true, awake(0));
+        assert_eq!(schedule.resting(), (55, 50));
+        assert_eq!(schedule.due(0, false).1, Why::Rest);
+        // Asleep, from its own.
+        schedule.ended(1000, 13, Outcome::Reading(46), true, sleeping());
+        assert_eq!(schedule.resting(), (55, 49));
+        schedule.ended(1300, 13, Outcome::Reading(66), true, sleeping());
+        assert_eq!(schedule.due(0, true).1, Why::Elevated);
+    }
+
+    /// Only what the schedule hasn't learnt itself is taken up: one of
+    /// the two, if that's all there was to restore or all that's
+    /// missing, and never over an estimate from this run's readings. So
+    /// `heart` can hand them over at every session.
+    #[test]
+    fn restored_resting_estimates_fill_in_only_what_is_missing() {
+        // None saved: nothing changes, and it starts from two readings.
+        let mut schedule = Schedule::new();
+        schedule.restore_resting(0, 0);
+        assert_eq!(schedule.resting(), (0, 0));
+        schedule.ended(100, 13, Outcome::Reading(60), true, awake(0));
+        // One saved, the other still to learn.
+        schedule.restore_resting(0, 50);
+        assert_eq!(schedule.resting(), (0, 50));
+        schedule.ended(400, 13, Outcome::Reading(62), true, awake(0));
+        assert_eq!(schedule.resting(), (61, 50));
+        // Its own stand.
+        schedule.restore_resting(54, 48);
+        assert_eq!(schedule.resting(), (61, 50));
+    }
+
+    /// A reading that was waiting for a second to agree with it is from
+    /// before the estimate arrived: it doesn't count towards it.
+    #[test]
+    fn a_restored_resting_estimate_drops_the_reading_in_waiting() {
+        let mut schedule = Schedule::new();
+        schedule.ended(100, 13, Outcome::Reading(74), true, awake(0));
+        schedule.restore_resting(54, 0);
+        schedule.ended(400, 13, Outcome::Reading(75), true, awake(0));
+        assert_eq!(schedule.resting(), (55, 0), "not 75, from the two");
+        assert_eq!(schedule.due(0, false).1, Why::Elevated);
+    }
+
     /// A session waits for the wrist to stay calm for a few seconds: at a
     /// desk, a hand rests a moment between movements, and a session started
     /// then is spent on a wrist that is soon moving again.
@@ -3548,6 +3610,44 @@ mod proofs {
         kani::cover!(
             schedule.budget(now) < refilled.budget(later),
             "earning after the refill"
+        );
+    }
+
+    /// From any consistent state, and for any resting estimates handed
+    /// over (a record's bytes, at any session): the schedule stays
+    /// consistent; an estimate it had stands, and one it lacked is the
+    /// one handed over (none, for a 0); and nothing else about the
+    /// schedule changes: the next session is due when it was, for the
+    /// reason it was, with the budget it had.
+    #[kani::proof]
+    fn restored_resting_estimates_only_fill_in_what_is_missing() {
+        let schedule = any_consistent();
+        let (awake, asleep): (u8, u8) = kani::any();
+        let mut restored = schedule.clone();
+        restored.restore_resting(awake, asleep);
+        assert!(restored.consistent());
+
+        let (had_awake, had_asleep) = schedule.resting();
+        let expected = (
+            if had_awake != 0 { had_awake } else { awake },
+            if had_asleep != 0 { had_asleep } else { asleep },
+        );
+        assert_eq!(restored.resting(), expected);
+        // And again changes nothing: `heart` hands them over each session.
+        let mut again = restored.clone();
+        again.restore_resting(awake, asleep);
+        assert_eq!(again.resting(), expected);
+
+        let (active_polls, sleeping, now): (u8, bool, u32) = kani::any();
+        assert_eq!(
+            restored.due(active_polls, sleeping),
+            schedule.due(active_polls, sleeping)
+        );
+        kani::assume(schedule.as_of() <= now && now < UPTIME);
+        assert_eq!(restored.budget(now), schedule.budget(now));
+        kani::cover!(
+            had_awake == 0 && had_asleep != 0 && awake != 0 && asleep != 0 && asleep != had_asleep,
+            "one taken up, one kept"
         );
     }
 }

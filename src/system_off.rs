@@ -14,7 +14,9 @@
 //!
 //! 1. The history the phone hasn't fetched, and today's steps, go into a
 //!    record in the SPI flash (format in [`crate::snapshot`]), written by
-//!    the activity task (see [`serve`]). The field log is written out too.
+//!    the activity task (see [`serve`]), with what the heart schedule
+//!    has learnt of the wearer's resting heart rate (see
+//!    [`heart::resting`]). The field log is written out too.
 //! 2. Everything on the board that would keep drawing current is put to
 //!    sleep: the heart-rate sensor (its LED, if a measurement was running),
 //!    the accelerometer, the touch controller, the display, the SPI flash.
@@ -327,9 +329,10 @@ async fn save(flash: &mut spi_flash::SpiFlash, start: u32, logged: Option<u32>) 
                 steps,
                 checksum: 0,
                 synced,
-                // TODO: the heart schedule's resting estimates, once
-                // it can hand them over and take them up again.
-                resting: (0, 0),
+                // What the heart schedule has learnt of the wearer's
+                // resting heart rate, which the next boot would otherwise
+                // learn afresh, from readings that needn't be at rest.
+                resting: heart::resting(),
             };
             header.checksum = header.expected_checksum(hash);
             // A checkpoint every couple of minutes, all day, would be most
@@ -800,12 +803,14 @@ async fn checks_out(
 }
 
 /// Puts back the rest of a record whose samples [`checks_out`] restored:
-/// today's steps (unless the reset kept them), and, if it knew, where the
-/// phone's copy of the history ends.
+/// today's steps (unless the reset kept them), the heart schedule's
+/// resting estimates (if the record has any: one from an older build has
+/// none), and, if it knew, where the phone's copy of the history ends.
 fn put_back(header: &Header) {
     let first = i64::from(header.first_minute);
     let day = (header.day != snapshot::UNKNOWN_DAY).then_some(i64::from(header.day));
     activity::restore_steps(day, header.steps);
+    heart::restore_resting(header.resting.0, header.resting.1);
     // The phone may lack all of it: the record starts where the phone's
     // copy ended, and a fetch held back since then (see `sleep_hold`) may
     // have left the phone asking from much later than that. So, to the

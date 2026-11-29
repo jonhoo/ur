@@ -1405,6 +1405,35 @@ impl Schedule {
         (self.resting_awake.bpm, self.resting_asleep.bpm)
     }
 
+    /// Takes up the resting estimates learnt before a reset, awake and
+    /// asleep (0: none; `heart` has them from the record that carries
+    /// the activity across one, see [`crate::snapshot`]): each where the
+    /// schedule has none of its own yet, so it's safe to call again and
+    /// again, and after readings.
+    ///
+    /// Otherwise every boot learns them afresh from its first two
+    /// resting readings that agree, whatever they are. (A sealed watch
+    /// at 54 was updated half an hour after a gym session, started over
+    /// at 74, and was still there hours later, by when readings of 61-71
+    /// were its rest: awake, few readings count as resting ones, and
+    /// those only move the estimate a step each. Meanwhile nothing
+    /// under 89 counted as elevated.)
+    ///
+    /// A reading that was waiting for another to agree with it (see
+    /// `track_resting`) is dropped: with an estimate, it's just a
+    /// reading from before.
+    pub fn restore_resting(&mut self, awake: u8, asleep: u8) {
+        for (estimate, bpm) in [
+            (&mut self.resting_awake, awake),
+            (&mut self.resting_asleep, asleep),
+        ] {
+            if estimate.bpm == 0 && bpm != 0 {
+                *estimate = Resting { bpm, candidate: 0 };
+            }
+        }
+        self.check();
+    }
+
     /// LED seconds left in the budget at `now`.
     pub fn budget(&self, now: u32) -> u32 {
         self.refilled(now).0

@@ -977,7 +977,11 @@ Some host-test crates replay decoded logs, to tune against real wrists:
     is whether it found the calm wrist it waited `N` s for (a busy one
     also has the `busy start` line); and `M` of 30 or more means a
     reading was overdue. (`Why::Overdue` alone doesn't: it only marks a
-    retry that being overdue brought forward.)
+    retry that being overdue brought forward.) After 0.12.2-rc.2 the
+    resting estimates `A/S` carry over a reset (an update, a crash,
+    System OFF), where every boot before started from `0/0`: a boot that
+    took them up says `heart: resting A/S restored` once, as it restores
+    the activity.
   - **How it ended, and its LED time:** one of `heart: N BPM after S s`
     (and, at `debug`, `heart: strong pair` just before it if two
     strongly periodic windows made it rather than three, or a calm

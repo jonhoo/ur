@@ -48,7 +48,6 @@
 //! and the per-minute history Gadgetbridge fetches, through
 //! [`crate::heart_reading`].
 
-#[cfg(feature = "field-log")]
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use defmt::{debug, info, trace, warn};
@@ -881,6 +880,10 @@ pub async fn heart_task(i2c: Device) {
         let mut level = good_level;
         let base = LEVELS[level].drive;
         let budget = schedule.budget(uptime());
+        // What the last run knew of the wearer's resting heart rate, if
+        // the schedule doesn't have it yet: here for the line below, as
+        // the reading itself is still seconds away.
+        take_up_resting(&mut schedule);
         // The round of tries and its arm (a watched session is in neither),
         // and the drive it starts at.
         let (round, arm) = match due {
@@ -1105,6 +1108,9 @@ pub async fn heart_task(i2c: Device) {
             Ok(Ended::Measured(_) | Ended::Charger(_)) => None,
             _ => crate::heart_reading::latest().filter(|&(_, at)| at >= started),
         };
+        // Before the schedule hears of a reading: it's judged against
+        // the resting estimates, and moves them.
+        take_up_resting(&mut schedule);
         if let Some((bpm, at)) = earlier {
             info!(
                 "heart: last read {=u8} BPM {} s before the end",
@@ -1144,6 +1150,8 @@ pub async fn heart_task(i2c: Device) {
         };
         crate::heart_reading::set_worn(worn);
         schedule.ended(uptime(), spent, outcome, background, before);
+        // For the next record saved (see `RESTING`).
+        take_up_resting(&mut schedule);
 
         // A session only ends while someone's watching if there's no
         // signal to be had (off the wrist, typically); don't start another
@@ -1188,6 +1196,71 @@ async fn retry_off(hrs: &mut Hrs3300) -> bool {
 /// Seconds since boot, the schedule's clock.
 fn uptime() -> u32 {
     Instant::now().as_secs() as u32
+}
+
+// ==============================================================================
+// The resting estimates, across a reset
+// ==============================================================================
+
+/// The schedule's resting heart rate estimates, awake and asleep, in BPM
+/// (0: none), as last known: what the last run saved, until this one's
+/// schedule has taken them up, and the schedule's own from then on.
+///
+/// The schedule itself is in the heart task's future, and the record
+/// that carries the estimates across a reset is read and written in the
+/// activity task's (see [`crate::system_off`]), every couple of minutes
+/// and right before a reset, whatever the heart task is in the middle of.
+/// So the two meet here: a byte each, where a channel or a lock would
+/// have the saving wait on a session. Each is only ever read or written
+/// whole, and neither depends on the other, so plain loads and stores
+/// do.
+///
+/// One pair for both directions, rather than one for what's restored and
+/// one for what's learnt: a record saved before this run's schedule has
+/// taken up the last run's estimates (an update minutes after another,
+/// say) then still holds them.
+static RESTING: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(0)];
+
+/// The resting estimates to save in a record (see [`RESTING`]).
+pub fn resting() -> (u8, u8) {
+    (
+        RESTING[0].load(Ordering::Relaxed),
+        RESTING[1].load(Ordering::Relaxed),
+    )
+}
+
+/// Hands the heart task the resting estimates a restored record held
+/// (0: none), for its schedule to start from (see [`take_up_resting`]).
+/// From `system_off::restore`, once a boot.
+///
+/// Each only where this run has none yet: the restore is over within a
+/// second or so of boot, long before a session could have learnt one
+/// (an estimate takes two readings), but nothing here relies on that.
+pub fn restore_resting(awake: u8, asleep: u8) {
+    if (awake, asleep) == (0, 0) {
+        return;
+    }
+    for (known, restored) in RESTING.iter().zip([awake, asleep]) {
+        let _ = known.compare_exchange(0, restored, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    // For a field log: where the estimates in the lines after came from.
+    info!("heart: resting {=u8}/{=u8} restored", awake, asleep);
+}
+
+/// Has the schedule take up what [`restore_resting`] handed over, if it
+/// hasn't yet, and puts its estimates where a save finds them
+/// ([`resting`]). Before a session's reading is told to the schedule,
+/// which is what reads the estimates and what moves them, and after.
+///
+/// At each session rather than once, as the task starts: the restore
+/// runs in another task, and though it's done long before the first
+/// reading, the first session may already be waiting to be due by then.
+fn take_up_resting(schedule: &mut Schedule) {
+    let (awake, asleep) = resting();
+    schedule.restore_resting(awake, asleep);
+    let (awake, asleep) = schedule.resting();
+    RESTING[0].store(awake, Ordering::Relaxed);
+    RESTING[1].store(asleep, Ordering::Relaxed);
 }
 
 /// Accounts the LED's on-time to its drive current, for [`crate::power`]
