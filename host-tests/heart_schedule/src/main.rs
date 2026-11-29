@@ -1320,6 +1320,46 @@ mod tests {
         assert_eq!(schedule.after_run(ran, ran + 10, false), Some(ran));
     }
 
+    /// A run of any length gets its try where it ends, and at each pause
+    /// on the way: the pace is "last held" for as long as the running
+    /// goes on, so the three minutes count from its end (by when it's a
+    /// walk, by `workout`'s rules, which changes nothing here). Six
+    /// minutes of running, a stop that reads, and a second lap.
+    #[test]
+    fn a_long_run_gets_its_try_at_each_stop() {
+        let mut schedule = before_the_run();
+        let mut steps = Pace::new();
+        let start = 241_000;
+        // Running for six minutes, standing for two, running for 90 s,
+        // then standing.
+        let running = |t: u32| t < start + 360 || (start + 480..start + 570).contains(&t);
+        let (mut settled, mut ran) = (0u8, None);
+        let mut tries = Vec::new();
+        for poll in 0..450 {
+            let now = start + poll * POLL;
+            let n = if running(now) { stepping(164, poll) } else { 0 };
+            settled = if n == 0 { settled.saturating_add(1) } else { 0 };
+            if steps.poll(n).is_some() {
+                ran = Some(now);
+            }
+            // The schedule's own try, due mid-run, fails on the busy
+            // wrist; it's told of here, and doesn't hold the next back.
+            if now == start + 200 {
+                schedule.ended(now, 20, Outcome::NoReading, true, awake(60));
+            }
+            let Some(from) = ran.and_then(|ran| schedule.after_run(ran, now, false)) else {
+                continue;
+            };
+            if now >= from && settled >= START_CALM_POLLS {
+                tries.push(now - start);
+                schedule.ended(now + 14, 14, Outcome::Reading(150), true, awake(60));
+            }
+        }
+        // One at each stop, 6 s into it (three polls), and no more: the
+        // reading ends the first, and standing about isn't running.
+        assert_eq!(tries, [360 + 4, 570 + 4]);
+    }
+
     /// Where a try after a run wouldn't help, there's none: asleep, on
     /// the charger and just off it, off the wrist, and after a try that
     /// failed though the wrist was calm.

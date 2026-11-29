@@ -1007,7 +1007,8 @@ Some host-test crates replay decoded logs, to tune against real wrists:
     `running pace` line with no `due (Ran)` after it is a wrist that
     didn't settle within three minutes of the pace (the polls' steps
     and movement say: three in a row with no steps and movement of 1500
-    or less), a reading that came first, a workout under way, or the
+    or less), a reading that came first, an effort under way (not a
+    walk: a run of three minutes is one, and gets its try), or the
     budget.
 
   And of every workout (0.11.3-rc.5 on; see `workout`, and `heart`'s

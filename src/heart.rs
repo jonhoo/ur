@@ -796,10 +796,13 @@ pub async fn heart_task(i2c: Device) {
             // settled (see `heart_schedule`'s "After a run"), which is
             // the moment to read the heart rate near its peak. On a busy
             // wrist too: one that has just run is rarely calm, and
-            // settled is all a window needs. Not in a workout (an
-            // effort's sensor is on anyway). `activity` wakes this at the
-            // poll that settles the wrist.
-            let ran = activity::ran().filter(|_| activity::workout().is_none());
+            // settled is all a window needs. Not in an effort, whose
+            // sensor is on anyway, or was until it stopped reading (this
+            // is only reached then). In a walk, though: a run of three
+            // minutes is one by `workout`'s rules, and a walk isn't
+            // measured through. `activity` wakes this at the poll that
+            // settles the wrist.
+            let ran = activity::ran().filter(|_| !effort());
             let catch = ran.and_then(|ran| {
                 let from = schedule.after_run(ran, now, activity::asleep())?;
                 Some((ran, from))

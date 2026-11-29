@@ -296,25 +296,39 @@
 //!   lengths.
 //! - **The budget** applies as to any background session.
 //! - **Not asleep, on the charger, or off the wrist**, as for seeking calm.
-//! - **Not in a workout**, which `heart` sees to (it tells the schedule of
-//!   no run while one is under way): an effort's sensor is on anyway.
+//! - **Not in an effort**, which `heart` sees to (it tells the schedule
+//!   of no run while one is under way): its sensor is on anyway, and if
+//!   it has stopped reading, twenty minutes of the wrist being what it is
+//!   are why.
 //!
-//! TODO: nor in a walk, though a walk isn't measured through: a run of
-//! three minutes or more is a walk by `workout`'s rules (which have no
-//! kind for it yet), and stays one for three minutes after it stops, so
-//! the still moment at its end goes untaken, and the peak of a long run
-//! is still only read if the schedule happens to be due. Take it there
-//! too once a field log has such a run in it to judge by.
+//! In a walk, it's as anywhere. A run of three minutes or more is a walk
+//! by `workout`'s rules (which have no kind for it), and stays one for
+//! three minutes after it stops; a walk isn't measured through, so the
+//! settled moment at such a run's end is as much worth taking as a short
+//! one's, and more. The pace is "last held" for as long as the run goes
+//! on, so the three minutes count from its end, and a run with pauses in
+//! it (a crossing, intervals) gets a try at each: once one has read,
+//! there's none until the pace has held again, which takes most of a
+//! minute's running. What a walk costs this way is the budget's to
+//! bound, like any hour of tries: its worst is a try a minute that all
+//! fail, which [`LED_BUDGET`] holds to ten of 30 s an hour (twenty once
+//! a reading is overdue), ~0.23 mAh (~0.46).
+//!
+//! TODO: the logs have no run of three minutes to judge this by, and no
+//! try in a walk. `workout::swing` only turns away windows under 70 BPM
+//! there, which a heart that has just run isn't at; if tries at a run's
+//! pauses turn out to read the arm instead, that's where to look.
 //!
 //! How often: over the sealed watch's logs of 2026-11-20 to 28 (173 h of
 //! accelerometer polls; `tmp/run-peak/pace.py`) the pace held twice: in
-//! that run, and for two minutes of an 18-minute hurried walk (a workout
-//! by then, and never still within three minutes of them: no try). No
-//! other 60 s of those days had more than 140 steps. So one try in eight
-//! days, which the wrist's movement says would likely have read; had it
-//! taken the three tries of 30 s a run can at worst, ~0.07 mAh at the
-//! ~2.8 mA a session draws. A wearer who ran for a bus ten times a day
-//! would spend ~0.7 mAh a day on it at that worst, 0.4% of the battery.
+//! that run, and for two minutes of an 18-minute hurried walk, after
+//! which the wrist didn't settle for twelve minutes (it walked on): no
+//! try, in a walk or not. No other 60 s of those days had more
+//! than 140 steps. So one try in eight days, which the wrist's movement
+//! says would likely have read; had it taken the three tries of 30 s a
+//! run can at worst, ~0.07 mAh at the ~2.8 mA a session draws. A wearer
+//! who ran for a bus ten times a day would spend ~0.7 mAh a day on it at
+//! that worst, 0.4% of the battery.
 //!
 //! # Giving up on a hopeless session
 //!
