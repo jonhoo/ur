@@ -14,6 +14,8 @@ missing below were test builds for the dev kit.
 
 ### Added
 
+- Try for a heart rate reading as soon as a run ends, however short, to catch the heart rate near its peak: after a minute or more at running pace (150 steps or more in the last 60 seconds), the watch measures the moment the wrist stops stepping and swinging, up to three minutes after, rather than waiting for its next turn and a calm wrist. A 76-second run was first read 3.6 minutes after it ended, at 118 BPM (b89bfa3)
+
 ### Changed
 
 - Log, in the logging build's field log, the movement and steps a minute that each workout started on, so that an errand's start can later be told from a workout's (aecc26c)
