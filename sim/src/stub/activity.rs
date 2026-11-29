@@ -376,6 +376,9 @@ fn record(state: &State, newest: i64) -> Vec<u8> {
         steps,
         checksum: 0,
         synced,
+        // The simulator has no heart schedule to learn a resting heart
+        // rate, so its records hold none, as an older build's.
+        resting: (0, 0),
     };
     header.checksum =
         header.expected_checksum(snapshot::checksum(snapshot::CHECKSUM_SEED, &samples));

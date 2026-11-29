@@ -102,6 +102,13 @@ pub enum Reason {
 /// [`crate::spi_flash`]).
 pub(crate) const RECORD: Range<u32> = 0x1F_D000..0x20_0000;
 const _: () = assert!(snapshot::MAX_BYTES as u32 <= RECORD.end - RECORD.start);
+// A record's resting heart rates are checked by their range alone (see
+// `snapshot`), which is that of a reading: no estimate is outside it,
+// and so none is lost for being out of range.
+const _: () = assert!(
+    snapshot::RESTING_MIN as f32 == crate::ppg::MIN_BPM
+        && snapshot::RESTING_MAX as f32 == crate::ppg::MAX_BPM
+);
 
 /// Where the checkpoints are (see [`crate::snapshot`]'s Checkpoints): their
 /// slots, one after the other, just below the planned record, in space
@@ -320,6 +327,9 @@ async fn save(flash: &mut spi_flash::SpiFlash, start: u32, logged: Option<u32>) 
                 steps,
                 checksum: 0,
                 synced,
+                // TODO: the heart schedule's resting estimates, once
+                // it can hand them over and take them up again.
+                resting: (0, 0),
             };
             header.checksum = header.expected_checksum(hash);
             // A checkpoint every couple of minutes, all day, would be most

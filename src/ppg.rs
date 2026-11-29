@@ -88,8 +88,8 @@ pub const ESTIMATE_EVERY: usize = 53;
 
 /// The range of rates we report. The autocorrelation is searched over
 /// exactly the lags between these.
-const MIN_BPM: f32 = 40.0;
-const MAX_BPM: f32 = 200.0;
+pub const MIN_BPM: f32 = 40.0;
+pub const MAX_BPM: f32 = 200.0;
 const MIN_LAG: usize = (60.0 * SAMPLE_HZ / MAX_BPM) as usize;
 /// One past the longest lag of interest, so a peak there can be confirmed
 /// as a peak (its right-hand neighbour must be lower).

@@ -21,7 +21,29 @@ mod tests {
             steps: 8_123,
             checksum: 0,
             synced: true,
+            resting: (61, 54),
         }
+    }
+
+    /// Whether a build from 0.9.0 to 0.12.2-rc.2 would restore a record:
+    /// those builds knew bytes 10..12 as reserved, never read them, and
+    /// checked the record against the header as they'd have written it
+    /// themselves, those two bytes erased (`expected_checksum` over
+    /// `to_bytes()[4..20]`, as it was then). Written out here from the
+    /// bytes, rather than through today's `Header`, so that it stays what
+    /// those builds do whatever this one comes to.
+    fn an_older_build_restores(bytes: &[u8]) -> bool {
+        let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        let minutes = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        if &bytes[..4] != b"urH1" || word(24) != u32::MAX || minutes > MAX_MINUTES {
+            return false;
+        }
+        let mut rewritten = [0xFF; HEADER_BYTES];
+        rewritten[4..10].copy_from_slice(&bytes[4..10]);
+        rewritten[12..20].copy_from_slice(&bytes[12..20]);
+        let samples = &bytes[HEADER_BYTES..][..minutes * SAMPLE_BYTES];
+        let hash = checksum(checksum(CHECKSUM_SEED, samples), &rewritten[4..20]);
+        hash == word(20)
     }
 
     /// A record as `system_off::save` writes it: samples, then the header
@@ -135,6 +157,80 @@ mod tests {
         // Anything but the word is not knowing.
         older[28..32].copy_from_slice(b"synd");
         assert!(!read(&older).expect("still valid").0.synced);
+    }
+
+    /// The resting heart rates are a byte each where older builds wrote
+    /// two erased ones, in the checksum's span but not in the checksum.
+    #[test]
+    fn the_resting_heart_rates_read_back() {
+        let bytes = record(&samples(10));
+        assert_eq!(bytes[10..12], [61, 54], "awake, then asleep");
+        assert_eq!(read(&bytes).expect("a valid record").0.resting, (61, 54));
+    }
+
+    /// A record from an older build has the two bytes erased: no
+    /// estimates, not 255 BPM. So does this build's record from before
+    /// the schedule has learnt any, which is then the older build's
+    /// record byte for byte.
+    #[test]
+    fn an_older_builds_record_has_no_resting_heart_rates() {
+        let with = record(&samples(10));
+        let mut older = with.clone();
+        older[10..12].fill(0xFF);
+        assert!(an_older_build_restores(&older));
+        let (header, _) = read(&older).expect("an older build's record still reads");
+        assert_eq!(header.resting, (0, 0));
+        // And the same record, written by this build with none to save.
+        let mut none = header;
+        none.checksum = 0;
+        none.checksum = none.expected_checksum(checksum(CHECKSUM_SEED, &samples(10)));
+        assert_eq!(none.to_bytes(), older[..HEADER_BYTES]);
+        // One of the two is enough to restore.
+        older[11] = 54;
+        assert_eq!(read(&older).expect("still valid").0.resting, (0, 54));
+    }
+
+    /// A downgrade: an older build, which checks a record against a
+    /// header with the reserved bytes erased, still restores one that
+    /// holds estimates there (and loses only those).
+    #[test]
+    fn an_older_build_restores_a_record_with_resting_heart_rates() {
+        let bytes = record(&samples(240));
+        assert_ne!(bytes[10..12], [0xFF; 2]);
+        assert!(an_older_build_restores(&bytes));
+        // It does check the rest, as this build does.
+        let mut changed = bytes.clone();
+        changed[16] ^= 0x01;
+        assert!(!an_older_build_restores(&changed));
+        assert_eq!(read(&changed), None);
+    }
+
+    /// Only a heart rate a reading could be counts as an estimate: the
+    /// bytes aren't in the checksum, so their range is all that's checked.
+    #[test]
+    fn a_resting_heart_rate_out_of_range_is_none() {
+        for (byte, bpm) in [
+            (0, 0),
+            (1, 0),
+            (RESTING_MIN - 1, 0),
+            (RESTING_MIN, RESTING_MIN),
+            (54, 54),
+            (RESTING_MAX, RESTING_MAX),
+            (RESTING_MAX + 1, 0),
+            (0xFF, 0),
+        ] {
+            assert_eq!(resting_from_byte(byte), bpm, "byte {byte}");
+            let mut bytes = record(&samples(3));
+            bytes[10] = byte;
+            let (header, _) = read(&bytes).expect("valid whatever the byte");
+            assert_eq!(header.resting, (bpm, 54), "byte {byte}");
+        }
+        // Nor is one written that wouldn't be read.
+        let mut header = header();
+        header.resting = (RESTING_MAX + 1, RESTING_MIN - 1);
+        assert_eq!(header.to_bytes()[10..12], [0xFF; 2]);
+        header.resting = (0, 0);
+        assert_eq!(header.to_bytes()[10..12], [0xFF; 2]);
     }
 
     /// What a checkpoint's slot has room for (`system_off` takes a
@@ -603,9 +699,11 @@ mod proofs {
     use super::snapshot::*;
 
     /// For every header a record can have (any first minute, date, steps
-    /// and checksum, up to a day of minutes, and whether the phone's copy
-    /// ends just before it): it reads back from its 32 bytes exactly as
-    /// it was written, as a fresh record.
+    /// and checksum, up to a day of minutes, whether the phone's copy
+    /// ends just before it, and any resting heart rates): it reads back
+    /// from its 32 bytes exactly as it was written, as a fresh record,
+    /// but for a resting heart rate no reading could be, which reads
+    /// back as none.
     #[kani::proof]
     fn every_header_reads_back_as_written() {
         let header = Header {
@@ -615,13 +713,59 @@ mod proofs {
             steps: kani::any(),
             checksum: kani::any(),
             synced: kani::any(),
+            resting: kani::any(),
         };
         kani::assume(usize::from(header.minutes) <= MAX_MINUTES);
-        assert_eq!(Header::from_bytes(&header.to_bytes()), Some(header));
+        let plausible = |bpm: u8| (RESTING_MIN..=RESTING_MAX).contains(&bpm);
+        let kept = |bpm: u8| if plausible(bpm) { bpm } else { 0 };
+        let expected = Header {
+            resting: (kept(header.resting.0), kept(header.resting.1)),
+            ..header
+        };
+        assert_eq!(Header::from_bytes(&header.to_bytes()), Some(expected));
         kani::cover!(
             header.synced && usize::from(header.minutes) == MAX_MINUTES,
             "a whole day, synced"
         );
+        kani::cover!(
+            plausible(header.resting.0) && !plausible(header.resting.1) && header.resting.1 != 0,
+            "one estimate kept, one dropped"
+        );
+    }
+
+    /// For any byte where a resting heart rate goes (an older build's
+    /// erased one, a stray change, anything): it's read as no estimate,
+    /// or as one a reading could be, never as 255 BPM. And for any
+    /// header, whatever its resting heart rates, the checksum is the one
+    /// a build that knew those bytes as reserved works out (over the
+    /// header with them erased), so a downgrade still restores the
+    /// record.
+    #[kani::proof]
+    fn resting_heart_rates_are_plausible_and_outside_the_checksum() {
+        let byte: u8 = kani::any();
+        let bpm = resting_from_byte(byte);
+        assert!(bpm == 0 || (bpm == byte && (RESTING_MIN..=RESTING_MAX).contains(&bpm)));
+        assert!(byte != 0xFF || bpm == 0);
+        kani::cover!(bpm != 0, "an estimate");
+        kani::cover!(bpm == 0 && byte != 0 && byte != 0xFF, "out of range");
+
+        let header = Header {
+            first_minute: kani::any(),
+            minutes: kani::any(),
+            day: kani::any(),
+            steps: kani::any(),
+            checksum: kani::any(),
+            synced: kani::any(),
+            resting: kani::any(),
+        };
+        let samples: u32 = kani::any();
+        let mut older = header.to_bytes();
+        older[10..12].fill(0xFF);
+        assert_eq!(
+            header.expected_checksum(samples),
+            checksum(samples, &older[4..20])
+        );
+        kani::cover!(header.to_bytes()[10..12] != [0xFF; 2], "with an estimate");
     }
 
     /// For any 32 bytes of flash (erased, a consumed record, half a
@@ -629,8 +773,9 @@ mod proofs {
     /// an erased consumed word, and then one with no more minutes than a
     /// record holds, so `system_off::restore` never reads samples past
     /// the record's sectors; it's synced only if its synced word says
-    /// so; and writing that header gives the same bytes back, bar the
-    /// reserved ones, and a synced word that was neither "sync" nor
+    /// so; and writing that header gives the same bytes back, bar a
+    /// resting heart rate out of range (which reads as none, and is
+    /// written erased), and a synced word that was neither "sync" nor
     /// erased (which reads, and is written, as not synced).
     #[kani::proof]
     fn only_a_fresh_record_within_bounds_is_read() {
@@ -644,6 +789,10 @@ mod proofs {
                 assert_eq!(header.synced, bytes[28..32] == *b"sync");
                 let again = header.to_bytes();
                 assert_eq!(again[..10], bytes[..10]);
+                for at in 10..12 {
+                    let kept = (RESTING_MIN..=RESTING_MAX).contains(&bytes[at]);
+                    assert_eq!(again[at], if kept { bytes[at] } else { 0xFF });
+                }
                 assert_eq!(again[12..28], bytes[12..28]);
                 if header.synced || bytes[28..32] == [0xFF; 4] {
                     assert_eq!(again[28..32], bytes[28..32]);

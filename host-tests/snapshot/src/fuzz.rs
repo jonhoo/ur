@@ -24,16 +24,20 @@ fn fnv1a(hash: u32, bytes: &[u8]) -> u32 {
 
 /// Any header fits in its 32 bytes and reads back as it was, if it holds
 /// no more minutes than a record can ([`MAX_MINUTES`]); and any 32 bytes
-/// read as a header are those bytes, by the table in the module's docs
-/// (bar the reserved, which are ignored): a fresh record's, with the
-/// magic `urH1` and the consumed word erased, synced only with the
-/// synced word `sync`.
+/// read as a header are those bytes, by the table in the module's docs:
+/// a fresh record's, with the magic `urH1` and the consumed word erased,
+/// synced only with the synced word `sync`. A resting heart rate is the
+/// exception both ways: one that no reading could be is written erased,
+/// and read as none.
 #[test]
 fn any_header_reads_back_as_written() {
     bolero::check!()
-        .with_type::<((u32, u16, i32, u32, u32, bool), [u8; HEADER_BYTES])>()
+        .with_type::<(
+            (u32, u16, i32, u32, u32, bool, (u8, u8)),
+            [u8; HEADER_BYTES],
+        )>()
         .for_each(
-            |&((first_minute, minutes, day, steps, checksum, synced), bytes)| {
+            |&((first_minute, minutes, day, steps, checksum, synced, resting), bytes)| {
                 let header = Header {
                     first_minute,
                     minutes,
@@ -41,11 +45,21 @@ fn any_header_reads_back_as_written() {
                     steps,
                     checksum,
                     synced,
+                    resting,
                 };
                 let written = header.to_bytes();
                 assert_eq!(&written[..4], b"urH1");
                 assert_eq!(&written[24..28], &[0xFF; 4], "the consumed word, erased");
-                let expected = (usize::from(minutes) <= MAX_MINUTES).then_some(header);
+                let plausible = |bpm: u8| (RESTING_MIN..=RESTING_MAX).contains(&bpm);
+                let kept = |bpm: u8| if plausible(bpm) { bpm } else { 0 };
+                assert_eq!(
+                    written[10..12],
+                    [resting.0, resting.1].map(|bpm| if plausible(bpm) { bpm } else { 0xFF })
+                );
+                let expected = (usize::from(minutes) <= MAX_MINUTES).then_some(Header {
+                    resting: (kept(resting.0), kept(resting.1)),
+                    ..header
+                });
                 assert_eq!(Header::from_bytes(&written), expected);
 
                 // Any bytes: now and then with the magic and an erased
@@ -62,6 +76,7 @@ fn any_header_reads_back_as_written() {
                 assert_eq!(read.is_some(), fresh && usize::from(minutes) <= MAX_MINUTES);
                 if let Some(read) = read {
                     assert_eq!(read.synced, &bytes[28..32] == b"sync");
+                    assert_eq!(read.resting, (kept(bytes[10]), kept(bytes[11])));
                     let again = read.to_bytes();
                     assert_eq!(again[..10], bytes[..10]);
                     assert_eq!(again[12..28], bytes[12..28]);
@@ -89,25 +104,54 @@ fn read<'a>(bytes: &'a [u8], cuts: &[u16]) -> Option<(Header, &'a [u8])> {
     (header.expected_checksum(hash) == header.checksum).then_some((header, samples))
 }
 
+/// How a build from 0.9.0 to 0.12.2-rc.2 checks a record, which a
+/// downgrade to one still must pass: those builds never read bytes
+/// 10..12 (reserved then, the resting heart rates now), and compare the
+/// checksum with that of the header as they'd write it, those bytes
+/// erased. From the bytes, not through today's `Header`.
+fn an_older_build_restores(record: &[u8]) -> bool {
+    let word = |i: usize| u32::from_le_bytes(record[i..i + 4].try_into().expect("4 bytes"));
+    let minutes = usize::from(u16::from_le_bytes([record[8], record[9]]));
+    if &record[..4] != b"urH1" || word(24) != u32::MAX || minutes > MAX_MINUTES {
+        return false;
+    }
+    let Some(samples) = record[HEADER_BYTES..].get(..minutes * SAMPLE_BYTES) else {
+        return false;
+    };
+    let mut rewritten = [0xFF; HEADER_BYTES];
+    rewritten[4..10].copy_from_slice(&record[4..10]);
+    rewritten[12..20].copy_from_slice(&record[12..20]);
+    fnv1a(fnv1a(CHECKSUM_SEED, samples), &rewritten[4..20]) == word(20)
+}
+
 /// A record as `system_off::save` writes it (samples, then the header
-/// sealed with their checksum) reads back, in pieces of any size; and with
-/// any one byte changed, it's refused, unless the byte is reserved (and
-/// ignored), or the synced word's, which then reads as not knowing (the
-/// safe way round; see the module's docs). FNV-1a catches every change of
-/// a single byte: XOR with a byte, and multiplying by an odd prime modulo
+/// sealed with their checksum) reads back, in pieces of any size, and an
+/// older build restores it too, whatever resting heart rates it holds
+/// (which that build ignores). With any one byte changed, it's refused,
+/// by both, unless the byte is a resting heart rate's, which then reads
+/// as whatever it has become, if a reading could be that, or as none; or
+/// the synced word's, which then reads as not knowing (the safe way
+/// round; see the module's docs). FNV-1a catches every change of a
+/// single byte: XOR with a byte, and multiplying by an odd prime modulo
 /// 2³², are both one-to-one.
 #[test]
 fn any_change_to_a_record_is_caught() {
     bolero::check!()
         .with_type::<(
-            (u32, i32, u32, bool),
+            (u32, i32, u32, bool, (u8, u8)),
             Vec<u8>,
             u8,
             Option<(u16, u8)>,
             Vec<u16>,
         )>()
         .for_each(
-            |&((first_minute, day, steps, synced), ref samples, times, change, ref cuts)| {
+            |&(
+                (first_minute, day, steps, synced, resting),
+                ref samples,
+                times,
+                change,
+                ref cuts,
+            )| {
                 // Up to a day of samples: the first byte says how many times
                 // over.
                 let samples = samples.repeat(1 + usize::from(times) % 64);
@@ -120,6 +164,8 @@ fn any_change_to_a_record_is_caught() {
                     steps,
                     checksum: 0,
                     synced,
+                    // As a boot reads them back.
+                    resting: (resting_from_byte(resting.0), resting_from_byte(resting.1)),
                 };
                 header.checksum = header.expected_checksum(fnv1a(CHECKSUM_SEED, samples));
                 let mut record = header.to_bytes().to_vec();
@@ -127,16 +173,37 @@ fn any_change_to_a_record_is_caught() {
 
                 let Some((at, bits)) = change.filter(|&(_, bits)| bits != 0) else {
                     assert_eq!(read(&record, cuts), Some((header, samples)));
+                    assert!(an_older_build_restores(&record));
                     return;
                 };
                 let at = usize::from(at) % record.len();
                 record[at] ^= bits;
-                let reserved = (10..12).contains(&at);
+                let resting_byte = (10..12).contains(&at);
                 let synced_word = (28..32).contains(&at);
                 let read = read(&record, cuts);
-                assert_eq!(read.is_some(), reserved || synced_word, "byte {at} changed");
+                assert_eq!(
+                    read.is_some(),
+                    resting_byte || synced_word,
+                    "byte {at} changed"
+                );
+                assert_eq!(
+                    an_older_build_restores(&record),
+                    read.is_some(),
+                    "byte {at} changed"
+                );
                 if synced_word {
                     assert!(read.is_some_and(|(header, _)| !header.synced));
+                }
+                if resting_byte {
+                    let (read, _) = read.expect("checked above");
+                    let mut expected = header;
+                    let changed = resting_from_byte(record[at]);
+                    if at == 10 {
+                        expected.resting.0 = changed;
+                    } else {
+                        expected.resting.1 = changed;
+                    }
+                    assert_eq!(read, expected);
                 }
             },
         );

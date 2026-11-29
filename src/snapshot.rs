@@ -71,10 +71,11 @@
 //! | 0 | 4 | magic, `urH1` |
 //! | 4 | 4 | first minute (UTC minutes since 1970) |
 //! | 8 | 2 | minutes |
-//! | 10 | 2 | reserved (erased) |
+//! | 10 | 1 | resting heart rate awake (BPM, or erased: none; see below) |
+//! | 11 | 1 | resting heart rate asleep (likewise) |
 //! | 12 | 4 | today's local date (days since 1970, or [`UNKNOWN_DAY`]) |
 //! | 16 | 4 | today's steps |
-//! | 20 | 4 | checksum (FNV-1a over the samples, then bytes 4..20) |
+//! | 20 | 4 | checksum (FNV-1a over the samples, then bytes 4..20, with bytes 10..12 taken as erased) |
 //! | 24 | 4 | consumed: erased while fresh, 0 once restored and synced |
 //! | 28 | 4 | synced: `sync` if the phone's copy ends just before the first minute, else erased |
 //!
@@ -96,6 +97,33 @@
 //! knowing (as it didn't: those builds sent a sample a minute, which
 //! Gadgetbridge may hold). Only the exact word counts, so a stray change
 //! to it only ever forgets.
+//!
+//! The resting heart rates are the heart schedule's estimates (see
+//! `heart_schedule::Schedule::resting`), which it would otherwise learn
+//! afresh after every reset, from whatever the first readings happen to
+//! be. (A sealed watch's 54 was, after an update, relearnt as 74 from
+//! readings half an hour after a gym session, and was still 74 hours
+//! later: awake, few readings count as resting ones.) They came after
+//! the rest too (0.12.2), in two bytes that were reserved until then,
+//! and written erased:
+//!
+//! - The checksum takes the two as erased whatever they hold, though
+//!   they're within its span. Every build since the first (0.9.0)
+//!   checks a record against the header as it would itself have written
+//!   it ([`Header::expected_checksum`]), reserved bytes erased, and none
+//!   looks at the two otherwise. Were they in the checksum, those builds
+//!   would turn down the whole record, and a downgrade would lose the
+//!   activity with the estimates; as it is, it loses only the estimates.
+//! - So nothing checks them but their range: a byte counts only from
+//!   [`RESTING_MIN`] to [`RESTING_MAX`], what a reading can be, and so
+//!   an estimate. Anything else is no estimate ([`resting_from_byte`]):
+//!   the erased byte (0xFF) of a record from an older build, or of a
+//!   schedule that hadn't learnt one yet, and a 0. A stray change that
+//!   stays in range restores a wrong estimate, which the schedule then
+//!   corrects as it would its own; a record half written has no usable
+//!   checksum, as ever.
+//! - A record without estimates is, byte for byte, what an older build
+//!   would have written.
 
 /// The header's size, before the samples.
 pub const HEADER_BYTES: usize = 32;
@@ -124,6 +152,41 @@ const SYNCED_OFFSET: usize = 28;
 const SYNCED: u32 = u32::from_le_bytes(*b"sync");
 /// An erased word: a fresh record's consumed word.
 const ERASED: u32 = u32::MAX;
+/// Where the resting heart rates are, from the record's start: awake,
+/// then asleep, a byte each.
+const RESTING_OFFSET: usize = 10;
+/// An erased byte: no resting heart rate.
+const NO_RESTING: u8 = 0xFF;
+/// The lowest and highest resting heart rates (BPM) a record holds: the
+/// range of a reading (`ppg`'s, which `system_off` checks these against),
+/// and an estimate is never outside its readings' (it starts between two
+/// of them, and each step is towards one). Bytes outside it are no
+/// estimate (see the module docs).
+pub const RESTING_MIN: u8 = 40;
+pub const RESTING_MAX: u8 = 200;
+
+/// The resting heart rate a record's byte holds, in BPM, or 0 for none
+/// (as the heart schedule has it): any byte outside
+/// [`RESTING_MIN`]`..=`[`RESTING_MAX`], the erased one of an older
+/// build's record among them (see the module docs).
+pub fn resting_from_byte(byte: u8) -> u8 {
+    if (RESTING_MIN..=RESTING_MAX).contains(&byte) {
+        byte
+    } else {
+        0
+    }
+}
+
+/// The byte a record holds for a resting heart rate (BPM; 0: none): its
+/// own, or the erased byte for one a boot wouldn't restore anyway
+/// ([`resting_from_byte`]), so that a record never says more than a boot
+/// reads of it.
+fn resting_to_byte(bpm: u8) -> u8 {
+    match resting_from_byte(bpm) {
+        0 => NO_RESTING,
+        bpm => bpm,
+    }
+}
 
 /// Today's date when the clock wasn't known (steps can still have been
 /// counted then).
@@ -154,14 +217,25 @@ pub struct Header {
     /// Whether the phone's copy of the history ends just before
     /// `first_minute`, as far as the watch knew (see the module docs).
     pub synced: bool,
+    /// The resting heart rate estimates, awake and asleep, in BPM (0:
+    /// none; see the module docs). Not in the checksum.
+    pub resting: (u8, u8),
 }
 
 impl Header {
     /// The record's checksum, given the samples' (see [`checksum`]): that,
     /// continued over the header's own fields. (Samples first, so a writer
     /// can fill in the header after them.)
+    ///
+    /// The resting heart rates aren't among those fields, though their
+    /// bytes are in the span: they're taken as erased, which is what
+    /// builds that knew them as reserved wrote, and still take them for
+    /// when they check a record (see the module docs). Changing what's
+    /// hashed here makes every older build drop this one's records.
     pub fn expected_checksum(&self, samples: u32) -> u32 {
-        checksum(samples, &self.to_bytes()[4..20])
+        let mut bytes = self.to_bytes();
+        bytes[RESTING_OFFSET..][..2].fill(NO_RESTING);
+        checksum(samples, &bytes[4..20])
     }
 
     pub fn to_bytes(self) -> [u8; HEADER_BYTES] {
@@ -169,6 +243,8 @@ impl Header {
         bytes[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         bytes[4..8].copy_from_slice(&self.first_minute.to_le_bytes());
         bytes[8..10].copy_from_slice(&self.minutes.to_le_bytes());
+        bytes[RESTING_OFFSET] = resting_to_byte(self.resting.0);
+        bytes[RESTING_OFFSET + 1] = resting_to_byte(self.resting.1);
         bytes[12..16].copy_from_slice(&self.day.to_le_bytes());
         bytes[16..20].copy_from_slice(&self.steps.to_le_bytes());
         bytes[20..24].copy_from_slice(&self.checksum.to_le_bytes());
@@ -193,6 +269,10 @@ impl Header {
             steps: word(16),
             checksum: word(20),
             synced: word(SYNCED_OFFSET) == SYNCED,
+            resting: (
+                resting_from_byte(bytes[RESTING_OFFSET]),
+                resting_from_byte(bytes[RESTING_OFFSET + 1]),
+            ),
         };
         (usize::from(header.minutes) <= MAX_MINUTES).then_some(header)
     }
