@@ -30,8 +30,9 @@
 // in dashes is otherwise seconds of buzzing, yet each mark has to be
 // felt, and told from the other kind.
 //
-// TODO: tune all of these on the wrist; they're a first guess from the
-// alarm ramp's (see `motor`), which found 30 ms a faint tick.
+// Tuned on the wrist (a dev kit, 2026-11-30): the marks as first guessed
+// from the alarm ramp's (see `motor`), which found 30 ms a faint tick,
+// felt right; only the pause between the symbols grew.
 
 /// How long the motor is on for a dot, in ms. The motor takes tens of
 /// milliseconds to spin up (see [`crate::motor`]), so this is about as
@@ -50,10 +51,12 @@ pub const DASH_MS: u16 = 120;
 /// apart would run together into one long buzz.
 pub const GAP_MS: u16 = 60;
 
-/// The pause between the two symbols, in ms: over three times
+/// The pause between the two symbols, in ms: over four times
 /// [`GAP_MS`] (Morse's ratio is 3), so where one symbol ends and the next
 /// starts is plain, which is what keeps `. .-` (`E A`) from `..-` (`U`).
-pub const SYMBOL_GAP_MS: u16 = 200;
+/// 200 at first; on the wrist, the two letters wanted a little more air
+/// between them.
+pub const SYMBOL_GAP_MS: u16 = 260;
 
 /// How long the motor is on for a repeat's tick, in ms: shorter than a
 /// dot, so the motor never gets up to speed, and it's fainter than
@@ -67,8 +70,8 @@ pub const TICK_MS: u16 = 30;
 pub const REPEAT_WINDOW_S: u32 = 5 * 60;
 
 /// The longest a notification's code plays, in ms: two symbols of five
-/// dashes (`0 0`). Two letters take about half of this (0.94 s at the
-/// median, 1.36 s at most), and one alone at most 0.58 s.
+/// dashes (`0 0`), 1.94 s. Two letters take about half of this (1 s at
+/// the median, 1.42 s at most), and one alone at most 0.58 s.
 pub const LONGEST_MS: u32 = {
     let symbol = 5 * DASH_MS as u32 + 4 * GAP_MS as u32;
     2 * symbol + SYMBOL_GAP_MS as u32

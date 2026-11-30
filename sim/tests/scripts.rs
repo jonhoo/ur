@@ -2209,7 +2209,7 @@ fn a_look_just_after_a_notification_shows_it_again() {
 }
 
 /// A notification buzzes the Morse code of its app's and its sender's
-/// first letters (`S A`: 660 ms); the same again soon after only ticks,
+/// first letters (`S A`: 720 ms); the same again soon after only ticks,
 /// though another sender with the same initial doesn't, and nor does the
 /// same one five minutes on. With no sender, the app's letter alone
 /// (`E`: a dot); with nothing to spell, the plain buzz; and the longest
@@ -2233,15 +2233,15 @@ fn notifications_buzz_in_morse() {
     assert_eq!(
         buzzes,
         [
-            "morse, 2 symbols, 660 ms",
+            "morse, 2 symbols, 720 ms",
             "tick",
-            "morse, 2 symbols, 660 ms",
+            "morse, 2 symbols, 720 ms",
             "tick",
             "morse, 1 symbol, 40 ms",
             "notify",
             "tick",
-            "morse, 2 symbols, 1880 ms",
-            "morse, 2 symbols, 660 ms",
+            "morse, 2 symbols, 1940 ms",
+            "morse, 2 symbols, 720 ms",
             "tick",
         ],
         "{log}"
