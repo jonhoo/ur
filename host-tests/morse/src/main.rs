@@ -1,0 +1,567 @@
+//! Host tests for the firmware's `morse` module: a notification's buzz
+//! as the Morse code of who it's from. `cargo test` runs them.
+
+#[path = "../../../src/morse.rs"]
+#[allow(dead_code)]
+mod morse;
+
+fn main() {
+    println!("run `cargo test`");
+}
+
+/// Morse code written down a second time, another way, for holding the
+/// module's table to: reading a buzz back into the characters it spells.
+#[cfg(test)]
+mod reference {
+    use super::morse::{DASH_MS, DOT_MS, GAP_MS, SYMBOL_GAP_MS};
+
+    /// International Morse code (ITU-R M.1677-1) as the tree operators
+    /// learn it by: from the root (index 1), a dot goes to index `2 * i`
+    /// and a dash to `2 * i + 1`. `?` is a code that's no letter or
+    /// digit (punctuation, or nothing).
+    const TREE: &[u8] = concat!(
+        "??",               // (unused), the root
+        "ET",               // . -
+        "IANM",             // .. .- -. --
+        "SURWDKGO",         // ... ..- .-. .-- -.. -.- --. ---
+        "HVF?L?PJBXCYZQ??", // .... to ----
+        "54?3???2",         // ..... ....- ...-. ...-- (and so on)
+        "???????1",
+        "6???????",
+        "7???8?90",
+    )
+    .as_bytes();
+
+    // Six levels of it, whole: no index a five-mark code reaches is
+    // past its end.
+    const _: () = assert!(TREE.len() == 64);
+
+    /// The characters a buzz spells, read as a wearer would: a pulse is
+    /// a dot or a dash by its length, and a pause ends the symbol if
+    /// it's the long one. Panics on what's no Morse code at all: steps
+    /// of other lengths, a buzz that ends on a pause, a symbol of more
+    /// than five marks.
+    pub fn read(steps: &[u16]) -> String {
+        assert!(steps.len() % 2 == 1, "starts and ends on a pulse");
+        let mut text = String::new();
+        let mut at = 1;
+        for (i, &ms) in steps.iter().enumerate() {
+            if i % 2 == 0 {
+                at = match ms {
+                    DOT_MS => 2 * at,
+                    DASH_MS => 2 * at + 1,
+                    _ => panic!("a pulse of {ms} ms"),
+                };
+            } else {
+                match ms {
+                    GAP_MS => {}
+                    SYMBOL_GAP_MS => {
+                        text.push(char::from(TREE[at]));
+                        at = 1;
+                    }
+                    _ => panic!("a pause of {ms} ms"),
+                }
+            }
+        }
+        text.push(char::from(TREE[at]));
+        text
+    }
+
+    /// What a notification should spell: each text's first ASCII letter
+    /// or digit, as a capital, the app's first.
+    pub fn initials(app: &str, who: &str) -> String {
+        let first = |text: &str| {
+            text.chars()
+                .find(char::is_ascii_alphanumeric)
+                .map(|c| c.to_ascii_uppercase())
+        };
+        first(app).into_iter().chain(first(who)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::morse::*;
+    use super::reference;
+
+    const SYMBOLS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+    fn steps(app: &str, who: &str) -> Option<Vec<u16>> {
+        Initials::of(app.chars(), who.chars()).map(|initials| initials.steps().as_slice().to_vec())
+    }
+
+    fn ms(steps: &[u16]) -> u32 {
+        steps.iter().map(|&ms| u32::from(ms)).sum()
+    }
+
+    /// Every letter and digit, of either case, reads back as itself by
+    /// the reference tree: the table has no typo.
+    #[test]
+    fn the_table_is_morse_code() {
+        for c in SYMBOLS.chars() {
+            for c in [c, c.to_ascii_lowercase()] {
+                let steps = steps(&c.to_string(), "").expect("a letter or digit");
+                assert_eq!(
+                    reference::read(&steps),
+                    c.to_ascii_uppercase().to_string(),
+                    "{c}"
+                );
+            }
+        }
+    }
+
+    /// A few written out in full, should the tree and the table ever be
+    /// wrong the same way.
+    #[test]
+    fn known_codes() {
+        let marks = |c: char| -> String {
+            Symbol::of(c)
+                .expect("a letter or digit")
+                .marks()
+                .map(|dash| if dash { '-' } else { '.' })
+                .collect()
+        };
+        assert_eq!(marks('s'), "...");
+        assert_eq!(marks('O'), "---");
+        assert_eq!(marks('a'), ".-");
+        assert_eq!(marks('N'), "-.");
+        assert_eq!(marks('q'), "--.-");
+        assert_eq!(marks('0'), "-----");
+        assert_eq!(marks('1'), ".----");
+        assert_eq!(marks('5'), ".....");
+        assert_eq!(marks('6'), "-....");
+        assert_eq!(marks('9'), "----.");
+    }
+
+    /// The digits by their rule: `n` dots then dashes up to 5, and from
+    /// 6 the other way round.
+    #[test]
+    fn digits_follow_their_rule() {
+        for n in 0..10usize {
+            let code: Vec<bool> = Symbol::of(char::from(b'0' + n as u8))
+                .expect("a digit")
+                .marks()
+                .collect();
+            let expected: Vec<bool> = (0..5)
+                .map(|i| if n <= 5 { i >= n } else { i < n - 5 })
+                .collect();
+            assert_eq!(code, expected, "{n}");
+        }
+    }
+
+    #[test]
+    fn no_two_symbols_share_a_code() {
+        let codes: std::collections::HashSet<Vec<bool>> = SYMBOLS
+            .chars()
+            .map(|c| Symbol::of(c).expect("a letter or digit").marks().collect())
+            .collect();
+        assert_eq!(codes.len(), 36);
+    }
+
+    /// Only ASCII's letters and digits have a code: not punctuation,
+    /// not space, not what `Text::chars` gives for Latin-1 (`Å`, the
+    /// ellipsis), not other scripts' letters or digits.
+    #[test]
+    fn nothing_else_has_a_code() {
+        for c in (0..=0x2FFFu32).filter_map(char::from_u32) {
+            assert_eq!(Symbol::of(c).is_some(), c.is_ascii_alphanumeric(), "{c:?}");
+        }
+        for c in ['Å', 'é', '\u{2026}', 'Ж', '٣', '１', 'Ａ'] {
+            assert_eq!(Symbol::of(c), None, "{c}");
+        }
+    }
+
+    /// `Signal` from `Alice` is `... .-`, in the timings' terms.
+    #[test]
+    fn app_then_sender() {
+        assert_eq!(
+            steps("Signal", "Alice").expect("has letters"),
+            [
+                DOT_MS,
+                GAP_MS,
+                DOT_MS,
+                GAP_MS,
+                DOT_MS,
+                SYMBOL_GAP_MS,
+                DOT_MS,
+                GAP_MS,
+                DASH_MS
+            ]
+        );
+        let initials = Initials::of("Signal".chars(), "Alice".chars()).expect("has letters");
+        assert_eq!(initials.symbols(), 2);
+        // Two thirds of a second, as the README says.
+        assert_eq!(initials.steps().total_ms(), 660);
+    }
+
+    /// Every pair of symbols, and every symbol alone, reads back as
+    /// what it was made from.
+    #[test]
+    fn every_pair_reads_back() {
+        for a in SYMBOLS.chars() {
+            let alone = steps(&a.to_string(), "").expect("a letter or digit");
+            assert_eq!(reference::read(&alone), a.to_string());
+            for b in SYMBOLS.chars() {
+                let pair = steps(&a.to_string(), &b.to_string()).expect("letters or digits");
+                assert_eq!(reference::read(&pair), format!("{a}{b}"));
+            }
+        }
+    }
+
+    /// The first letter or digit of each, wherever it is in the text
+    /// and whatever its case.
+    #[test]
+    fn the_first_letter_or_digit_counts() {
+        let spelt = |app: &str, who: &str| steps(app, who).map(|steps| reference::read(&steps));
+        assert_eq!(spelt("signal", "alice").as_deref(), Some("SA"));
+        assert_eq!(spelt("WhatsApp", "Familien: Nils").as_deref(), Some("WF"));
+        assert_eq!(spelt("Messages", "+47 912 34 567").as_deref(), Some("M4"));
+        assert_eq!(spelt("  (K-9 Mail)", "\"Bob\"").as_deref(), Some("KB"));
+        assert_eq!(spelt("1Password", "2FA").as_deref(), Some("12"));
+        // A letter ASCII lacks is passed over for the next it has.
+        assert_eq!(spelt("Ærfugl", "Åse").as_deref(), Some("RS"));
+    }
+
+    /// With no sender, or none that ASCII can spell, the app's symbol
+    /// plays alone.
+    #[test]
+    fn no_sender_plays_the_app_alone() {
+        for who in ["", "   ", "...", "Жанна", "\u{2026}", "ÅØ"] {
+            let initials = Initials::of("Signal".chars(), who.chars()).expect("the app's");
+            assert_eq!(initials.symbols(), 1, "{who:?}");
+            assert_eq!(reference::read(initials.steps().as_slice()), "S", "{who:?}");
+        }
+    }
+
+    /// With nothing to spell in the app's name, the sender's plays
+    /// alone.
+    #[test]
+    fn no_app_plays_the_sender_alone() {
+        for app in ["", "  ", "Почта", "!?"] {
+            let initials = Initials::of(app.chars(), "Alice".chars()).expect("the sender's");
+            assert_eq!(initials.symbols(), 1, "{app:?}");
+            assert_eq!(reference::read(initials.steps().as_slice()), "A", "{app:?}");
+        }
+    }
+
+    /// With neither, there's no code: the caller's plain buzz.
+    #[test]
+    fn nothing_to_spell_is_no_code() {
+        assert_eq!(Initials::of("".chars(), "".chars()), None);
+        assert_eq!(Initials::of("Почта".chars(), "Жанна".chars()), None);
+        assert_eq!(Initials::of("...".chars(), " - ".chars()), None);
+    }
+
+    /// "Short, delicate, rapid": the longest of them all is `0 0`, as
+    /// [`LONGEST_MS`] says, within two seconds; no pair of letters takes
+    /// a second and a half; and the usual ones are well under that.
+    #[test]
+    fn durations_stay_short() {
+        let mut longest = (0, String::new());
+        let mut letters = Vec::new();
+        for a in SYMBOLS.chars() {
+            for b in SYMBOLS.chars() {
+                let ms = ms(&steps(&a.to_string(), &b.to_string()).expect("letters or digits"));
+                if ms > longest.0 {
+                    longest = (ms, format!("{a}{b}"));
+                }
+                if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() {
+                    letters.push(ms);
+                }
+            }
+        }
+        assert_eq!(longest, (LONGEST_MS, "00".to_owned()));
+        assert!(longest.0 <= 2_000, "{longest:?}");
+        let slowest = *letters.iter().max().expect("26 × 26 of them");
+        assert!(slowest < 1_500, "{slowest}");
+        let mean = letters.iter().sum::<u32>() / letters.len() as u32;
+        assert!(mean < 1_000, "{mean}");
+        // Some everyday ones.
+        for (app, who, at_most) in [
+            ("Signal", "Alice", 700),
+            ("WhatsApp", "Mum", 1_000),
+            ("Gmail", "Jon", 1_300),
+            ("Calendar", "", 500),
+        ] {
+            let ms = ms(&steps(app, who).expect("has letters"));
+            assert!(ms <= at_most, "{app} {who}: {ms}");
+        }
+    }
+
+    /// What `motor_task` and the wearer need of any code: it starts and
+    /// ends with the motor on, no step is skipped for having no length,
+    /// and it fits the steps there's room for.
+    #[test]
+    fn steps_are_playable() {
+        for a in SYMBOLS.chars() {
+            for b in SYMBOLS.chars().map(Some).chain([None]) {
+                let who = b.map(String::from).unwrap_or_default();
+                let steps = steps(&a.to_string(), &who).expect("a letter or digit");
+                assert!(steps.len() % 2 == 1 && steps.len() <= MAX_STEPS);
+                assert!(steps.iter().all(|&ms| ms > 0));
+            }
+        }
+        let longest = steps("0", "0").expect("digits");
+        assert_eq!(longest.len(), MAX_STEPS);
+    }
+
+    /// A tick is fainter than the faintest of a code, a lone dot (`E`).
+    #[test]
+    fn a_tick_is_shorter_than_any_code() {
+        let e = steps("Email", "").expect("has letters");
+        assert_eq!(e, [DOT_MS]);
+        assert!(e[0] > TICK_MS);
+    }
+
+    // ==========================================================================
+    // Repeats
+    // ==========================================================================
+
+    fn key(app: &str, who: &str) -> Key {
+        Key::of(app.chars(), who.chars())
+    }
+
+    /// The key is of both whole texts: another sender with the same
+    /// initial, another app, another case, or the same letters split
+    /// elsewhere between app and sender are all something else.
+    #[test]
+    fn keys_tell_notifications_apart() {
+        let signal_alice = key("Signal", "Alice");
+        assert_eq!(signal_alice, key("Signal", "Alice"));
+        for (app, who) in [
+            ("Signal", "Anna"),
+            ("Slack", "Alice"),
+            ("Signal", "alice"),
+            ("Signal", ""),
+            ("", "Alice"),
+            ("SignalA", "lice"),
+            ("Signa", "lAlice"),
+            ("Alice", "Signal"),
+        ] {
+            assert_ne!(signal_alice, key(app, who), "{app}: {who}");
+        }
+        assert_eq!(key("", ""), key("", ""));
+        assert_ne!(key("Åse", ""), key("Ase", ""));
+    }
+
+    /// The same again within the window is a repeat; at the window's
+    /// end, its code plays again.
+    #[test]
+    fn the_same_again_soon_repeats() {
+        let mut recent = Recent::new();
+        let alice = key("Signal", "Alice");
+        assert!(!recent.repeats(alice, 1_000));
+        assert!(recent.repeats(alice, 1_000));
+        assert!(recent.repeats(alice, 1_001));
+        assert!(recent.repeats(alice, 1_000 + REPEAT_WINDOW_S - 1));
+        assert!(!recent.repeats(alice, 1_000 + REPEAT_WINDOW_S));
+        // Which starts a window of its own.
+        assert!(recent.repeats(alice, 1_000 + 2 * REPEAT_WINDOW_S - 1));
+        assert!(!recent.repeats(alice, 1_000 + 2 * REPEAT_WINDOW_S));
+    }
+
+    /// The window runs from the code, not from the last tick: a
+    /// conversation that never pauses for five minutes still spells
+    /// itself out every five.
+    #[test]
+    fn ticks_do_not_extend_the_window() {
+        let mut recent = Recent::new();
+        let alice = key("Signal", "Alice");
+        let mut codes = 0;
+        // A message a minute, for an hour.
+        for minute in 0..60 {
+            if !recent.repeats(alice, minute * 60) {
+                codes += 1;
+            }
+        }
+        assert_eq!(codes, 60 * 60 / REPEAT_WINDOW_S);
+    }
+
+    /// Someone else, or the same person in another app, is no repeat,
+    /// even with the same initials.
+    #[test]
+    fn another_sender_is_no_repeat() {
+        let mut recent = Recent::new();
+        assert!(!recent.repeats(key("Signal", "Alice"), 10));
+        assert!(!recent.repeats(key("Signal", "Anna"), 11));
+        assert!(!recent.repeats(key("Slack", "Alice"), 12));
+        assert!(recent.repeats(key("Signal", "Alice"), 13));
+        assert!(recent.repeats(key("Signal", "Anna"), 14));
+        assert!(recent.repeats(key("Slack", "Alice"), 15));
+    }
+
+    /// As many conversations as [`RECENT`] can go on at once, each
+    /// ticking after its own code; one more takes the place of the one
+    /// whose code is oldest, and only that one's.
+    #[test]
+    fn a_few_conversations_at_once() {
+        let mut recent = Recent::new();
+        let keys: Vec<Key> = (0..=RECENT)
+            .map(|i| key("Signal", &format!("Contact {i}")))
+            .collect();
+        // Not in order of age: the oldest is the second.
+        let played = [30, 10, 40, 20];
+        assert_eq!(played.len(), RECENT);
+        for (&k, at) in keys.iter().zip(played) {
+            assert!(!recent.repeats(k, at));
+        }
+        for &k in &keys[..RECENT] {
+            assert!(recent.repeats(k, 50));
+        }
+        assert!(!recent.repeats(keys[RECENT], 60));
+        assert!(recent.repeats(keys[RECENT], 61));
+        assert!(recent.repeats(keys[0], 62));
+        assert!(recent.repeats(keys[2], 62));
+        assert!(recent.repeats(keys[3], 62));
+        // The one forgotten spells itself out again (in the place of
+        // the next oldest, the fourth).
+        assert!(!recent.repeats(keys[1], 63));
+        assert!(!recent.repeats(keys[3], 64));
+    }
+
+    /// The clock is seconds in a `u32`, which wraps: the window holds
+    /// across the wrap, from either side of it.
+    #[test]
+    fn the_window_holds_across_the_clocks_wrap() {
+        let alice = key("Signal", "Alice");
+        let before = u32::MAX - 9;
+
+        let mut recent = Recent::new();
+        assert!(!recent.repeats(alice, before));
+        assert!(recent.repeats(alice, u32::MAX));
+        assert!(recent.repeats(alice, 0));
+        assert!(recent.repeats(alice, before.wrapping_add(REPEAT_WINDOW_S - 1)));
+        assert!(!recent.repeats(alice, before.wrapping_add(REPEAT_WINDOW_S)));
+
+        // And when the table is full, the oldest is told by age, not by
+        // the smaller number: the ones from before the wrap are older.
+        let mut recent = Recent::new();
+        let keys: Vec<Key> = (0..=RECENT)
+            .map(|i| key("Signal", &format!("Contact {i}")))
+            .collect();
+        assert!(!recent.repeats(keys[0], u32::MAX - 5));
+        for (i, &k) in keys.iter().enumerate().take(RECENT).skip(1) {
+            assert!(!recent.repeats(k, i as u32));
+        }
+        assert!(!recent.repeats(keys[RECENT], 20));
+        for &k in &keys[1..] {
+            assert!(recent.repeats(k, 21));
+        }
+        assert!(!recent.repeats(keys[0], 22));
+    }
+}
+
+#[cfg(test)]
+mod fuzz;
+
+#[cfg(kani)]
+mod proofs {
+    use super::morse::*;
+
+    /// Any notification's key: any `u32`.
+    ///
+    /// `Key::of` hashes text, a multiplication a byte, which is slow
+    /// work for CBMC and beside the point here: what `Recent` does with
+    /// a key doesn't depend on how it was come by.
+    fn any_key() -> Key {
+        const _: () = assert!(size_of::<Key>() == size_of::<u32>());
+        // SAFETY: A struct of one `u32` (checked above to be all there
+        // is to it), every value of which is a hash.
+        unsafe { core::mem::transmute::<u32, Key>(kani::any()) }
+    }
+
+    /// Whatever the app's and the sender's first characters are, there's
+    /// a code exactly when one of them is an ASCII letter or digit, and
+    /// it's one `motor_task` can play: within the room for its steps,
+    /// starting and ending with the motor on, no step of no length, and
+    /// over within [`LONGEST_MS`], itself within two seconds. Nothing
+    /// panics (no index past the tables or the steps).
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn any_code_is_short_and_playable() {
+        let (app, who): (char, char) = kani::any();
+        let initials = Initials::of([app], [who]);
+        assert_eq!(
+            initials.is_some(),
+            app.is_ascii_alphanumeric() || who.is_ascii_alphanumeric()
+        );
+        let Some(initials) = initials else { return };
+        let both = app.is_ascii_alphanumeric() && who.is_ascii_alphanumeric();
+        assert_eq!(initials.symbols(), if both { 2 } else { 1 });
+
+        let steps = initials.steps();
+        let steps = steps.as_slice();
+        assert!(steps.len() % 2 == 1 && steps.len() <= MAX_STEPS);
+        // Any one of its steps, rather than each in turn, and the total
+        // written out, rather than added up in a loop: a loop over the
+        // steps has CBMC unwind every loop here 20 times, not the 6 that
+        // a symbol's marks need, which took it four minutes for what
+        // this does in seconds.
+        let any: usize = kani::any();
+        kani::assume(any < steps.len());
+        assert!(steps[any] > 0);
+        let ms = |i: usize| steps.get(i).map_or(0, |&ms| u32::from(ms));
+        const _: () = assert!(MAX_STEPS == 19);
+        let total = ms(0)
+            + ms(1)
+            + ms(2)
+            + ms(3)
+            + ms(4)
+            + ms(5)
+            + ms(6)
+            + ms(7)
+            + ms(8)
+            + ms(9)
+            + ms(10)
+            + ms(11)
+            + ms(12)
+            + ms(13)
+            + ms(14)
+            + ms(15)
+            + ms(16)
+            + ms(17)
+            + ms(18);
+        assert!(total <= LONGEST_MS && total <= 2_000);
+        kani::cover!(steps.len() == MAX_STEPS, "the longest: two digits");
+        kani::cover!(total == LONGEST_MS, "0 0");
+        kani::cover!(steps.len() == 1, "a lone dot or dash");
+        kani::cover!(!both, "one symbol alone");
+    }
+
+    /// After any six notifications at any times (more than `Recent`
+    /// keeps, so some were let go), one more, and then the same again
+    /// at any later time, the clock's wrap included:
+    ///
+    /// - if the first of the two played its code, the second is a
+    ///   repeat exactly when it comes within the window of it;
+    /// - a repeat changes nothing: it doesn't extend the window, nor
+    ///   cost any other notification its place.
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn a_repeat_is_the_same_within_the_window() {
+        let mut recent = Recent::new();
+        let mut i = 0;
+        while i < RECENT + 2 {
+            recent.repeats(any_key(), kani::any());
+            i += 1;
+        }
+
+        let key = any_key();
+        let (now, later): (u32, u32) = kani::any();
+        let first = recent.repeats(key, now);
+        let before = recent;
+        let second = recent.repeats(key, later);
+
+        let since = later.wrapping_sub(now);
+        if !first {
+            assert_eq!(second, since < REPEAT_WINDOW_S);
+        }
+        if second {
+            assert!(recent == before);
+        }
+        kani::cover!(first, "a repeat of one of the six");
+        kani::cover!(!first && second, "a repeat of the code just played");
+        kani::cover!(!first && !second, "too late to be a repeat");
+        kani::cover!(!first && second && later < now, "a repeat across the wrap");
+    }
+}
