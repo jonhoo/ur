@@ -916,6 +916,11 @@ pub struct App {
     /// Whether touch is locked, something having rested on the lit
     /// screen, until the button is pressed (see [`crate::touch_lock`]).
     touch_lock: touch_lock::Lockout,
+    /// What the long press now held on switched, on the alarms' list,
+    /// and what it was before: should the hold turn out to be something
+    /// resting on the screen, the switch is put back (see
+    /// [`App::lock_touch`]). Only while `holding`.
+    quick_switch: Option<QuickSwitch>,
     /// The full charge's screen: waiting to show, or showing (see
     /// [`App::on_charged`]).
     charged: Charged,
@@ -933,6 +938,16 @@ pub struct App {
     /// Whether [`App::game`] changed since it was saved. Here, rather
     /// than in `Game`, where it would pad 16 bytes to 20.
     game_unsaved: bool,
+}
+
+/// A quick switch on the alarms' list (see `App::quick_switch`).
+#[derive(Clone, Copy)]
+struct QuickSwitch {
+    row: Editing,
+    /// For a timer: when it was to ring, if it was running (as
+    /// `alarm::State::timers` has it). Putting a stopped timer back by
+    /// starting it would start it over, from its full time.
+    timer: Option<i64>,
 }
 
 /// The full charge's screen (see [`App::on_charged`]).
@@ -1020,6 +1035,7 @@ impl App {
             ha_presses: heapless::Vec::new(),
             holding: false,
             touch_lock: touch_lock::Lockout::new(),
+            quick_switch: None,
             charged: Charged::None,
             on_charger: false,
             charge_screen: false,
@@ -1046,6 +1062,13 @@ impl App {
         debug_assert!(
             !self.glance_wake || self.awake,
             "a glance's tap in the dark"
+        );
+        // What a long press switched is only kept, to put back, while
+        // that press is held on (see `lock_touch`): kept longer, some
+        // later hold's lockout would switch an alarm it never touched.
+        debug_assert!(
+            self.quick_switch.is_none() || self.holding,
+            "a quick switch kept past its hold"
         );
         // A glance is the clock face, lit, with the screen otherwise off:
         // it only starts from the screen off (which is on the clock), and
@@ -1853,6 +1876,9 @@ impl App {
                 if core::mem::take(&mut self.holding) {
                     self.last_input = now;
                 }
+                // Lifted before it could be taken for something resting
+                // there: what it switched stays switched.
+                self.quick_switch = None;
                 if let Some(press) = self.grid.lift() {
                     self.send_press(press, now);
                 }
@@ -2147,6 +2173,9 @@ impl App {
         // on until its release (see `screen_timeout`), whatever it does.
         if let InputEvent::Touch(touch) = event {
             self.holding = touch.gesture == Gesture::LongPress;
+            // Another touch: whatever the last hold switched isn't this
+            // one's to put back.
+            self.quick_switch = None;
         }
         // Pairing or an update: what's beneath doesn't show, so touches
         // mustn't change it.
@@ -2295,9 +2324,26 @@ impl App {
                         self.drag_lifted = None;
                     }
                 }
-                // A quick switch, without opening the editor.
+                // A quick switch, without opening the editor: at the
+                // long press, with its buzz, like everything a long
+                // press does (see `gesture`), so the wearer sees it take
+                // and lets go. Should the press go on to be held like
+                // nothing a person does, it's put back (see
+                // `lock_touch`), so what it was is kept until it lifts.
+                //
+                // Not at the release instead, which would also keep
+                // something resting on a row from switching it: the
+                // switch would then lag the buzz that says to let go,
+                // and a long press injected for testing (the dev kit's
+                // debug input, the simulator's `long`, which the
+                // comparison runs replay) has no release.
                 (Gesture::LongPress, Screen::Alarms) => {
                     if let Some(row) = self.theme().alarm_at(touch.x, touch.y) {
+                        let timer = match row {
+                            Editing::Timer(i) => self.alarm_state.timers[usize::from(i)],
+                            _ => None,
+                        };
+                        self.quick_switch = Some(QuickSwitch { row, timer });
                         self.toggle(row, now);
                         motor::buzz(Pattern::NOTIFY);
                     }
@@ -2517,6 +2563,11 @@ impl App {
     /// [`App::lock_at`]): the screen goes off, and stays deaf to touch
     /// until the button is pressed (see `input`). The rest of the hold
     /// is ignored with every other touch; so is its release.
+    ///
+    /// What the hold switched on the alarms' list at its long press is
+    /// put back: the press that arms an alarm may itself be the one that
+    /// rests (the sealed watch's two were armed by the touch after, but
+    /// only by chance).
     fn lock_touch(&mut self, now: Instant, finger_down: bool) {
         if self.lock_at(finger_down).is_none() {
             return;
@@ -2533,6 +2584,21 @@ impl App {
             defmt::info!("touch: locked: held still {=u32} ms", held_ms);
             #[cfg(not(target_os = "none"))]
             crate::ui_loop::sim_log(format!("touch: locked: held still {held_ms} ms"));
+        }
+        if let Some(QuickSwitch { row, timer }) = self.quick_switch.take() {
+            match row {
+                // As it was: still running, to ring when it was going
+                // to, or stopped.
+                Editing::Timer(i) => self.alarm_state.timers[usize::from(i)] = timer,
+                Editing::SmartWeekday | Editing::SmartWeekend => {
+                    self.alarms.smart = !self.alarms.smart
+                }
+                Editing::At(i) => self.alarms.at[usize::from(i)] ^= true,
+            }
+            let on = self.on(row);
+            defmt::info!("alarm: {} switched back, on: {=bool}", row, on);
+            #[cfg(not(target_os = "none"))]
+            crate::ui_loop::sim_log(format!("alarm: {row:?} switched back, on: {on}"));
         }
         self.holding = false;
         // No tap from before is the first of a pair after.
@@ -3405,6 +3471,7 @@ impl App {
         // goes, and does what a release does.
         if self.holding && !(self.awake && finger_down) {
             self.holding = false;
+            self.quick_switch = None;
             self.last_input = now;
         }
         // A hold that's lasted like nothing a finger does: normally the

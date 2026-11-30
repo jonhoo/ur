@@ -894,6 +894,58 @@ fn a_deliberate_long_press_still_switches_an_alarm() {
     assert!(log.contains("ui: Editor by Tap"), "{log}");
 }
 
+/// Should the press that rests be the one on the alarm's row, it
+/// switches the alarm at its long press, as any does, and puts it back
+/// as touch locks: off, as it was.
+#[test]
+fn a_press_that_rests_on_an_alarm_puts_its_switch_back() {
+    let log = in_bed(
+        "bed-rests-on-a-row",
+        "button\nleft\nwait 1s\n\
+         press 43,32\nwait 1s\nsettings\nwait 4s\nsettings\nlift\n\
+         expect not screen-on\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "alarm: At(1) switched, on: true",
+            "touch: locked: held still 3000 ms",
+            "alarm: At(1) switched back, on: false",
+        ],
+        "{log}"
+    );
+    assert_eq!(
+        stored_alarms(&log),
+        ["07:00 off, 15:25 on", "07:00 off, 15:25 off"],
+        "{log}"
+    );
+}
+
+/// Nor does something resting on a running timer's row stop it: it rings
+/// when it was going to, 10 minutes after it was started, not 10 minutes
+/// after the lockout (as starting it again would have it).
+#[test]
+fn a_press_that_rests_on_a_running_timer_leaves_it_running() {
+    let log = in_bed(
+        "bed-rests-on-a-timer",
+        "timer 1 10\nbutton\nleft\nwait 1s\n\
+         press 20,70\nwait 800ms\nlift\n\
+         wait 5m\nbutton\nleft\nwait 1s\n\
+         press 20,70\nwait 5s\nlift\nexpect not screen-on\n\
+         wait 290s\nexpect not buzzing\nwait 6s\nexpect buzzing\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "alarm: Timer(0) switched, on: true",
+            "alarm: Timer(0) switched, on: false",
+            "touch: locked: held still 3000 ms",
+            "alarm: Timer(0) switched back, on: true",
+        ],
+        "{log}"
+    );
+}
+
 /// A finger dragging the editor's time isn't a hold, however long it
 /// rests on the way: it moved before it could be a long press. Ten
 /// seconds under the wheel lock nothing, and the time is where the

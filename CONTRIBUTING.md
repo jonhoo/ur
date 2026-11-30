@@ -926,7 +926,8 @@ media: PlayPause on the music screen
   its editor), `alarm: ROW switched on by DONE` (the editor's DONE,
   which switches an alarm on unless its switch was tapped there),
   `alarm: ROW set to H:MM, on: BOOL` (what the editor left as it
-  closed, changed or not; a timer's duration), `alarm: stopped` and
+  closed, changed or not; a timer's duration), `alarm: ROW switched
+  back, on: BOOL` (see the lockout, below), `alarm: stopped` and
   `alarm: snoozed` (one ringing, by
   the button and by a tap), `call: Accept`, `Reject` or `Ignore`,
   `find: found`, `2^: opened`, and the settings: `theme: ID, for the
@@ -936,8 +937,9 @@ media: PlayPause on the music screen
   was held on for 3 s (`touch_lock`), so the screen went off (the `ui:
   Off by Timer` line after it) and every touch is ignored (their
   `touch:` and `input:` lines still come, but nothing follows them)
-  until **`touch: unlocked by the button`**. How often it locks by
-  day, and whether a `ui:` line shows the
+  until **`touch: unlocked by the button`**. A hold that had switched
+  an alarm from its row is put back as it locks: `alarm: ROW switched
+  back`. How often it locks by day, and whether a `ui:` line shows the
   wearer pressing the button right after, says whether 3 s is too
   short.
 
