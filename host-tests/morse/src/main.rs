@@ -67,11 +67,41 @@ mod reference {
         text
     }
 
-    /// What a notification should spell: each text's first ASCII letter
-    /// or digit, as a capital, the app's first.
+    /// The plain letter `c` plays as, worked out independently of
+    /// `morse::plain`'s table: Unicode's canonical decomposition, whose
+    /// first part is the base letter of an accented one, and by hand
+    /// the Latin-1 letters that don't decompose (strokes, ligatures,
+    /// letters of their own).
+    pub fn plain(c: char) -> char {
+        use unicode_normalization::UnicodeNormalization;
+        match c {
+            'Æ' | 'æ' => 'A',
+            'Ð' | 'ð' => 'D',
+            'Ø' | 'ø' => 'O',
+            'Þ' | 'þ' => 'T',
+            'ß' => 'S',
+            _ => {
+                let base = c
+                    .to_string()
+                    .nfd()
+                    .next()
+                    .expect("a character decomposes to one at least");
+                if base.is_ascii_alphabetic() && !c.is_ascii() && (c as u32) < 0x100 {
+                    base
+                } else {
+                    c
+                }
+            }
+        }
+    }
+
+    /// What a notification should spell: each text's first letter or
+    /// digit that ASCII has, or has a plain one for, as a capital, the
+    /// app's first.
     pub fn initials(app: &str, who: &str) -> String {
         let first = |text: &str| {
             text.chars()
+                .map(plain)
                 .find(char::is_ascii_alphanumeric)
                 .map(|c| c.to_ascii_uppercase())
         };
@@ -158,16 +188,35 @@ mod tests {
         assert_eq!(codes.len(), 36);
     }
 
-    /// Only ASCII's letters and digits have a code: not punctuation,
-    /// not space, not what `Text::chars` gives for Latin-1 (`Å`, the
-    /// ellipsis), not other scripts' letters or digits.
+    /// Only ASCII's letters and digits have a code, and Latin-1's
+    /// accented letters, which play as their plain one (by the
+    /// reference's decomposition): not punctuation, not space, not the
+    /// ellipsis or `×`, not other scripts' letters or digits, nor Latin
+    /// letters beyond Latin-1, which a notification can't hold.
     #[test]
     fn nothing_else_has_a_code() {
         for c in (0..=0x2FFFu32).filter_map(char::from_u32) {
-            assert_eq!(Symbol::of(c).is_some(), c.is_ascii_alphanumeric(), "{c:?}");
+            let plain = reference::plain(c);
+            assert_eq!(
+                Symbol::of(c).is_some(),
+                plain.is_ascii_alphanumeric(),
+                "{c:?}"
+            );
+            assert_eq!(Symbol::of(c), Symbol::of(plain), "{c:?}");
         }
-        for c in ['Å', 'é', '\u{2026}', 'Ж', '٣', '１', 'Ａ'] {
+        for c in ['\u{2026}', '×', '÷', 'Ж', '٣', '１', 'Ａ', 'Č'] {
             assert_eq!(Symbol::of(c), None, "{c}");
+        }
+        for (accented, plain) in [
+            ('Å', 'A'),
+            ('é', 'E'),
+            ('Ø', 'O'),
+            ('æ', 'A'),
+            ('ß', 'S'),
+            ('Þ', 'T'),
+            ('ÿ', 'Y'),
+        ] {
+            assert_eq!(Symbol::of(accented), Symbol::of(plain), "{accented}");
         }
     }
 
@@ -218,15 +267,18 @@ mod tests {
         assert_eq!(spelt("Messages", "+47 912 34 567").as_deref(), Some("M4"));
         assert_eq!(spelt("  (K-9 Mail)", "\"Bob\"").as_deref(), Some("KB"));
         assert_eq!(spelt("1Password", "2FA").as_deref(), Some("12"));
-        // A letter ASCII lacks is passed over for the next it has.
-        assert_eq!(spelt("Ærfugl", "Åse").as_deref(), Some("RS"));
+        // An accented letter plays as its plain one, and one with no
+        // plain letter (another script's) is passed over.
+        assert_eq!(spelt("Ærfugl", "Åse").as_deref(), Some("AA"));
+        assert_eq!(spelt("Épicerie", "Øyvind").as_deref(), Some("EO"));
+        assert_eq!(spelt("Жанна's app", "ßtraße").as_deref(), Some("SS"));
     }
 
     /// With no sender, or none that ASCII can spell, the app's symbol
     /// plays alone.
     #[test]
     fn no_sender_plays_the_app_alone() {
-        for who in ["", "   ", "...", "Жанна", "\u{2026}", "ÅØ"] {
+        for who in ["", "   ", "...", "Жанна", "\u{2026}", "×÷"] {
             let initials = Initials::of("Signal".chars(), who.chars()).expect("the app's");
             assert_eq!(initials.symbols(), 1, "{who:?}");
             assert_eq!(reference::read(initials.steps().as_slice()), "S", "{who:?}");

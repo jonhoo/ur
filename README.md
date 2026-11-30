@@ -195,7 +195,8 @@ dark again, without having touched the watch, it shows once more, rather
 than the time, without the buzz.
 
 The buzz is Morse code: the first letter or digit (A to Z, 0 to 9) of
-the app's name, a pause, then that of who it's from. A dot is a 40 ms
+the app's name, a pause, then that of who it's from (an accented letter
+plays as its plain one: `Å` as `A`). A dot is a 40 ms
 tap and a dash a 120 ms buzz, so `S A` takes two thirds of a second, and
 the longest there is (`0 0`) under two. With no sender, or none with
 such a letter (a name in Cyrillic, say), the app's letter plays alone;

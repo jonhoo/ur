@@ -129,23 +129,27 @@ impl Symbol {
     }
 
     /// The code of `c`, if it's an ASCII letter (of either case: Morse
-    /// has none) or digit.
+    /// has none) or digit, or a Latin letter with an accent or stroke
+    /// that [`plain`] has a plain one for (`Å` plays as `A`).
     ///
-    /// TODO: letters beyond ASCII (Morse has codes for `Å`, `Ö` and
-    /// others, and `É` could play as `E`), if names that start with one
-    /// turn out to matter: today they're passed over for the next
-    /// letter that is ASCII.
+    /// The plain letter rather than skipping to the next: `Åse` is an
+    /// `A`, whoever learns the code would expect it, where the next
+    /// ASCII letter (`S`) is no initial at all.
+    ///
+    /// TODO: Morse has codes of its own for some of these (`Å` is
+    /// `.--.-`, `Ä`/`Æ` `.-.-`, `Ö`/`Ø` `---.`), in local use rather than
+    /// the ITU's table; worth it if someone learns them.
     pub fn of(c: char) -> Option<Self> {
-        match c {
-            'a'..='z' => Some(LETTERS[c as usize - 'a' as usize]),
-            'A'..='Z' => Some(LETTERS[c as usize - 'A' as usize]),
-            '0'..='9' => Some(DIGITS[c as usize - '0' as usize]),
+        match plain(c) {
+            c @ 'a'..='z' => Some(LETTERS[c as usize - 'a' as usize]),
+            c @ 'A'..='Z' => Some(LETTERS[c as usize - 'A' as usize]),
+            c @ '0'..='9' => Some(DIGITS[c as usize - '0' as usize]),
             _ => None,
         }
     }
 
-    /// The code of the first ASCII letter or digit in `text`, if it has
-    /// one.
+    /// The code of the first letter or digit in `text` that has one (see
+    /// [`Symbol::of`]), if any does.
     pub fn first_in(text: impl IntoIterator<Item = char>) -> Option<Self> {
         text.into_iter().find_map(Self::of)
     }
@@ -153,6 +157,43 @@ impl Symbol {
     /// Whether each mark in turn is a dash.
     pub fn marks(self) -> impl Iterator<Item = bool> {
         (0..self.marks).map(move |i| self.dashes & (1 << i) != 0)
+    }
+}
+
+/// The plain ASCII letter for a Latin-1 letter with an accent, a
+/// stroke, or a ligature (`Å` → `A`, `Ø` → `O`, `Æ` → `A`, `ß` → `S`),
+/// and anything else unchanged: what a name starting with one is spelt
+/// with, for want of a code (see [`Symbol::of`]).
+///
+/// Latin-1 only (U+00C0 to U+00FF), as that's all a notification's text
+/// can hold (`Text::chars`: Gadgetbridge sends ISO-8859-1, and spells
+/// what that lacks some other way before it's sent). A table of a byte
+/// each (64 bytes) rather than Unicode decomposition, whose tables are
+/// kilobytes and which would leave the letters that don't decompose
+/// (`Ø`, `Æ`, `Ð`, `ß`, `Þ`) out anyway. A ligature or a letter of two
+/// plays as its first (`Æ` as `A`, `Þ` as the `T` of its `Th`). Case
+/// doesn't matter, so the table has capitals only. `×` and `÷` aren't
+/// letters: `-` in the table, unchanged.
+///
+/// Decomposed text (a plain letter, then a combining accent) needs
+/// nothing here: the accent has no code, and is passed over.
+pub fn plain(c: char) -> char {
+    const FIRST: u32 = 0xC0;
+    const PLAIN: &[u8] = concat!(
+        // U+00C0: À Á Â Ã Ä Å Æ Ç È É Ê Ë Ì Í Î Ï
+        "AAAAAAACEEEEIIII",
+        // U+00D0: Ð Ñ Ò Ó Ô Õ Ö × Ø Ù Ú Û Ü Ý Þ ß
+        "DNOOOOO-OUUUUYTS",
+        // U+00E0: à á â ã ä å æ ç è é ê ë ì í î ï
+        "AAAAAAACEEEEIIII",
+        // U+00F0: ð ñ ò ó ô õ ö ÷ ø ù ú û ü ý þ ÿ
+        "DNOOOOO-OUUUUYTY",
+    )
+    .as_bytes();
+    const _: () = assert!(PLAIN.len() == 0x100 - FIRST as usize);
+    match PLAIN.get((c as u32).wrapping_sub(FIRST) as usize) {
+        Some(&b) if b != b'-' => char::from(b),
+        _ => c,
     }
 }
 
@@ -213,8 +254,8 @@ pub struct Initials {
 
 impl Initials {
     /// The symbols for a notification from `app` and `who` (the texts
-    /// its banner shows): the first ASCII letter or digit of each, the
-    /// app's first.
+    /// its banner shows): the first letter or digit of each that has a
+    /// code (see [`Symbol::of`]), the app's first.
     ///
     /// With none in `who` (no sender, or a name in another script), the
     /// app's plays alone. With none in `app` but one in `who`, the

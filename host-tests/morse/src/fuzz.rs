@@ -20,8 +20,9 @@ fn text_of(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
-/// Any app and sender: the code spells the first ASCII letter or digit
-/// of each (read back by the reference tree), or there's none if
+/// Any app and sender: the code spells the first letter or digit of
+/// each that has a code (an accented one as its plain letter: see
+/// `reference::plain`), read back by the reference tree, or there's none if
 /// neither has one; it fits the motor's steps and [`LONGEST_MS`]; and
 /// the key is the same for the same texts.
 #[test]

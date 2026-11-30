@@ -14,7 +14,7 @@ missing below were test builds for the dev kit.
 
 ### Added
 
-- Buzz each notification as the Morse code of two letters, so you can feel what came in without looking: the first letter or digit of the app's name, a pause, then that of who it's from (Signal from Alice is `S A`, `... .-`, in two thirds of a second; two letters take 1.4 s at most). With no sender, the app's letter plays alone, and with nothing to spell, the short buzz as before. The same app and sender again within 5 minutes of that is a single faint tick. The watch's own banners, long presses and media gestures buzz as they did (9942711)
+- Buzz each notification as the Morse code of two letters, so you can feel what came in without looking: the first letter or digit of the app's name, a pause, then that of who it's from (Signal from Alice is `S A`, `... .-`, in two thirds of a second; two letters take 1.4 s at most). An accented letter plays as its plain one (`Å` as `A`). With no sender, the app's letter plays alone, and with nothing to spell, the short buzz as before. The same app and sender again within 5 minutes of that is a single faint tick. The watch's own banners, long presses and media gestures buzz as they did (9942711)
 - Try for a heart rate reading as soon as a run ends, however short, to catch the heart rate near its peak: after a minute or more at running pace (150 steps or more in the last 60 seconds), the watch measures the moment the wrist stops stepping and swinging, up to three minutes after, rather than waiting for its next turn and a calm wrist. A 76-second run was first read 3.6 minutes after it ended, at 118 BPM (b89bfa3)
 
 ### Changed
