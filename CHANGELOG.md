@@ -16,10 +16,12 @@ missing below were test builds for the dev kit.
 
 - Buzz each notification as the Morse code of two letters, so you can feel what came in without looking: the first letter or digit of the app's name, a pause, then that of who it's from (Signal from Alice is `S A`, `... .-`, in under three quarters of a second; two letters take 1.4 s at most). An accented letter plays as its plain one (`Å` as `A`). With no sender, the app's letter plays alone, and with nothing to spell, the short buzz as before. The same app and sender again within 5 minutes of that is a single faint tick. The watch's own banners, long presses and media gestures buzz as they did (9942711)
 - Try for a heart rate reading as soon as a run ends, however short, to catch the heart rate near its peak: after a minute or more at running pace (150 steps or more in the last 60 seconds), the watch measures the moment the wrist stops stepping and swinging, up to three minutes after, rather than waiting for its next turn and a calm wrist. A 76-second run was first read 3.6 minutes after it ended, at 118 BPM (b89bfa3)
+- Lock touch when something rests on the screen: once a touch has been held still on the lit screen for 3 seconds (bedding or a sleeve; a finger rarely stays that still), the screen goes off, and no touch wakes it or does anything until you press the button, which wakes the screen as usual. A finger that slides first (dragging an alarm's time) and a hold on the button grid can last as long as they like, and a call or a ringing alarm still takes its taps throughout (945671d)
 
 ### Changed
 
 - Log, in the logging build's field log, the movement and steps a minute that each workout started on, so that an errand's start can later be told from a workout's (aecc26c)
+- Log, in the logging build's field log, every change to an alarm's switch, the editor's DONE switching one on included, and the time and switch each visit to the alarm editor left: an alarm armed by DONE used to leave no line saying so (e5dbd84)
 
 ### Deprecated
 
@@ -32,6 +34,7 @@ missing below were test builds for the dev kit.
 - Keep a slide that the touch screen cut short as one touch: the touch screen sometimes reports a sliding finger as lifted for a moment, and the rest of the slide then acted as a tap where the finger had got to, or as a second swipe. So dragging the time in the alarm and timer editor down over START no longer starts the timer, and one slow swipe no longer scrolls a notification twice. The editor also ignores a tap in the first 0.2 s after a drag, for a finger that skips on the glass for longer (361ea7c)
 - Leave the heart rate sensor off after a walk, rather than turn it on for the ten minutes after some walks ended (introduced in 0.12.0): the walk's last minutes, and the slower ones as it wound down, were mistaken for a workout of their own, with the wearer already sitting down. A walk's minutes, however slow, now count toward no workout but the walk (6d8a419)
 - Keep the resting heart rate the watch has learnt, awake and asleep, across an update, a crash, or switching itself off, rather than learn it afresh at every start from the first two resting readings that agree: updated half an hour after a gym session, a watch that knew 54 BPM started over at 74 and stayed there for hours, so no reading under 89 counted as elevated. The first update to a version with this still starts afresh, as the version before it saved none, and a downgrade keeps the activity but not the resting heart rate (d7cfbbc)
+- Keep bedding from switching an alarm on: two nights running, just after midnight, touches from bedding woke the screen, found their way to the alarms, and switched one on (once by a long press on its row, once by DONE in its editor), and it rang the next afternoon. Both times something had first lain still on the screen for about 5 seconds, which now locks touch until the button is pressed (see Added). A press that goes on to rest on an alarm's row itself switches the alarm back as touch locks, and leaves a running timer running (945671d)
 
 ### Security
 
