@@ -145,8 +145,8 @@ pub enum Wake {
     Timer,
 }
 
-/// The simulator's copy of the screen's log lines (see
-/// [`UiLoop::log_view`]), until it takes them.
+/// The simulator's copy of the firmware's log lines that it shows (see
+/// [`UiLoop::log_view`] and [`sim_log`]), until it takes them.
 #[cfg(not(target_os = "none"))]
 static SCREEN_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -155,6 +155,18 @@ static SCREEN_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::ne
 #[cfg(not(target_os = "none"))]
 pub fn take_screen_log() -> Vec<String> {
     std::mem::take(&mut *SCREEN_LOG.lock().expect("nothing panics while holding it"))
+}
+
+/// A line of the firmware's log for the simulator to print too: its
+/// build has no defmt to read (see its `lib.rs`), so what its tests go by
+/// (what has the screen, an alarm switched, touch locked) is said twice,
+/// once for each.
+#[cfg(not(target_os = "none"))]
+pub fn sim_log(line: String) {
+    SCREEN_LOG
+        .lock()
+        .expect("nothing panics while holding it")
+        .push(line);
 }
 
 /// How often the loop ticks.
@@ -573,14 +585,11 @@ impl UiLoop {
         // The simulator's log has no defmt (see its `lib.rs`): it prints
         // these itself.
         #[cfg(not(target_os = "none"))]
-        SCREEN_LOG
-            .lock()
-            .expect("nothing panics while holding it")
-            .push(match view {
-                View::Off => format!("ui: Off by {by:?} after {on_for} s"),
-                View::Screen(screen) => format!("ui: {screen:?} by {by:?}"),
-                over => format!("ui: {over:?} by {by:?}"),
-            });
+        sim_log(match view {
+            View::Off => format!("ui: Off by {by:?} after {on_for} s"),
+            View::Screen(screen) => format!("ui: {screen:?} by {by:?}"),
+            over => format!("ui: {over:?} by {by:?}"),
+        });
     }
 
     /// Whether the panel should be in idle mode (see `Display::set_idle`)

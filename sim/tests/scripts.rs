@@ -455,6 +455,16 @@ fn stored_alarms(log: &str) -> Vec<&str> {
         .collect()
 }
 
+/// What the firmware's log said of the alarms (`alarm: ...`) and of
+/// locking touch (`touch: ...`), in order.
+fn alarm_log(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter_map(|line| line.split_once("] "))
+        .map(|(_, said)| said)
+        .filter(|said| said.starts_with("alarm: ") || said.starts_with("touch: "))
+        .collect()
+}
+
 /// The editor's time follows the finger while it's down: a minute for
 /// every 3 canvas pixels past the first 20 panel pixels, drawn as it
 /// goes, but only set (and saved) once the finger lifts, at the very
@@ -692,6 +702,24 @@ fn done_leaves_a_switch_the_wearer_set() {
             "07:05 off, 07:30 off",
             "07:05 on, 07:30 off",
             "07:05 off, 07:30 off"
+        ],
+        "{log}"
+    );
+    // And the log says every change to a switch, DONE's too, and what
+    // each visit to the editor left: an alarm that rings unasked for is
+    // then traced to the touch that set it.
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "alarm: At(0) switched, on: true",
+            "alarm: At(0) switched, on: false",
+            "alarm: At(0) set to 7:00, on: false",
+            "alarm: At(0) set to 7:05, on: false",
+            "alarm: At(0) switched on by DONE",
+            "alarm: At(0) set to 7:05, on: true",
+            "alarm: At(0) switched, on: false",
+            "alarm: At(0) set to 7:05, on: false",
+            "alarm: Timer(1) set to 0:03, on: false",
         ],
         "{log}"
     );

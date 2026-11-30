@@ -596,6 +596,8 @@ fn setting(alarms: &mut alarm::Settings, editing: Editing) -> &mut u16 {
 
 /// Which setting the editor is changing.
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+// For the simulator's copy of the log (see `ui_loop::sim_log`).
+#[cfg_attr(not(target_os = "none"), derive(Debug))]
 pub enum Editing {
     SmartWeekday,
     SmartWeekend,
@@ -2629,8 +2631,45 @@ impl App {
         };
         // Which alarms and timers get used, for a field log: a timer
         // started or stopped, an alarm switched (by a long press on its
-        // row, or the editor's switch).
+        // row, or the editor's switch). Every change to a switch is
+        // logged, here or where it's made (DONE's, in
+        // `on_editor_input`): an alarm that rings unasked for must be
+        // traceable to the touch that set it.
         defmt::info!("alarm: {} switched, on: {=bool}", row, on);
+        #[cfg(not(target_os = "none"))]
+        crate::ui_loop::sim_log(format!("alarm: {row:?} switched, on: {on}"));
+    }
+
+    /// Whether a row's alarm is on; for a timer, whether it's running.
+    fn on(&self, row: Editing) -> bool {
+        match row {
+            Editing::SmartWeekday | Editing::SmartWeekend => self.alarms.smart,
+            Editing::At(i) => self.alarms.at[usize::from(i)],
+            Editing::Timer(i) => self.alarm_state.timers[usize::from(i)].is_some(),
+        }
+    }
+
+    /// Logs what the editor leaves `editing` set to, as it moves on from
+    /// it: its time (a timer's duration), and whether it's on. Alarm
+    /// times aren't private, and with the switch's own lines (see
+    /// `toggle`), a field log then says what each visit to the editor
+    /// did. Whether or not the visit changed anything: telling would
+    /// take keeping what it was, and a line is cheaper than the RAM.
+    fn log_setting(&mut self, editing: Editing) {
+        let (time, on) = (*setting(&mut self.alarms, editing), self.on(editing));
+        defmt::info!(
+            "alarm: {} set to {=u16}:{=u16:02}, on: {=bool}",
+            editing,
+            time / 60,
+            time % 60,
+            on
+        );
+        #[cfg(not(target_os = "none"))]
+        crate::ui_loop::sim_log(format!(
+            "alarm: {editing:?} set to {}:{:02}, on: {on}",
+            time / 60,
+            time % 60
+        ));
     }
 
     /// Whether the screen showing follows a finger as it moves, so that
@@ -2657,7 +2696,9 @@ impl App {
     /// is what's set.
     fn close_editor(&mut self) {
         self.settle_drag();
-        self.editing = None;
+        if let Some(editing) = self.editing.take() {
+            self.log_setting(editing);
+        }
     }
 
     /// An input for the alarm editor. `dragged`: it's the event of a
@@ -2711,6 +2752,7 @@ impl App {
                         self.switched = true;
                     }
                     Some(EditorButton::Next) if editing == Editing::SmartWeekday => {
+                        self.log_setting(editing);
                         self.editing = Some(Editing::SmartWeekend)
                     }
                     Some(EditorButton::Next) => {
@@ -2721,7 +2763,13 @@ impl App {
                         // they left it, or there'd be no switching an
                         // alarm off from its editor. Not a timer: its
                         // switch starts it, which DONE mustn't.
-                        if !self.switched {
+                        //
+                        // Logged, as every change to a switch is (see
+                        // `toggle`): this one was silent, and an alarm
+                        // armed by bedding tapping DONE took a second
+                        // night's log to explain.
+                        let timer = matches!(editing, Editing::Timer(_));
+                        if !self.switched && !timer && !self.on(editing) {
                             match editing {
                                 Editing::SmartWeekday | Editing::SmartWeekend => {
                                     self.alarms.smart = true
@@ -2729,6 +2777,11 @@ impl App {
                                 Editing::At(i) => self.alarms.at[usize::from(i)] = true,
                                 Editing::Timer(_) => {}
                             }
+                            defmt::info!("alarm: {} switched on by DONE", editing);
+                            #[cfg(not(target_os = "none"))]
+                            crate::ui_loop::sim_log(format!(
+                                "alarm: {editing:?} switched on by DONE"
+                            ));
                         }
                         self.close_editor();
                     }
