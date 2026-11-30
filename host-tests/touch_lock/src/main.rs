@@ -1,6 +1,7 @@
 //! Host tests for the firmware's `touch_lock` module: when something
 //! resting on the lit screen locks touch, and what a lockout makes of
-//! each input until the button ends it. `cargo test` runs them.
+//! each input until the button, or two quiet minutes, end it. `cargo
+//! test` runs them.
 
 // Used only by the tests (and the proofs).
 #[path = "../../../src/touch_lock.rs"]
@@ -97,14 +98,30 @@ mod tests {
         }
     }
 
-    const TOUCH: Input = Input::Touch { asked: false };
-    const ASKED: Input = Input::Touch { asked: true };
+    /// A touch the watch didn't ask for, down from `start_ms` to `now_ms`.
+    fn touch(start_ms: u64, now_ms: u64) -> Input {
+        Input::Touch {
+            asked: false,
+            start_ms,
+            now_ms,
+        }
+    }
+
+    /// A tap at `at_ms` (its press and its lift as one).
+    fn tap(at_ms: u64) -> Input {
+        touch(at_ms, at_ms)
+    }
 
     #[test]
     fn without_a_lockout_every_input_passes() {
         let mut lockout = Lockout::new();
         assert_eq!(lockout, Lockout::default());
-        for input in [TOUCH, Input::Button, ASKED, TOUCH, Input::Button] {
+        let asked = Input::Touch {
+            asked: true,
+            start_ms: 3,
+            now_ms: 3,
+        };
+        for input in [tap(1), Input::Button, asked, tap(4), Input::Button] {
             assert_eq!(lockout.input(input), Verdict::Pass);
             assert!(!lockout.locked());
         }
@@ -113,51 +130,92 @@ mod tests {
     #[test]
     fn locking_is_news_once() {
         let mut lockout = Lockout::new();
-        assert!(lockout.lock());
+        assert!(lockout.lock(5_000));
         assert!(lockout.locked());
-        assert!(!lockout.lock());
+        assert!(!lockout.lock(6_000));
         assert!(lockout.locked());
     }
 
-    /// No number of touches ends a lockout, whatever they are; the button
-    /// does, once, and is then a press like any other.
+    /// No number of touches ends a lockout while they keep coming within
+    /// [`QUIET_MS`] of each other, whatever they are; the button does,
+    /// once, and is then a press like any other.
     #[test]
-    fn only_the_button_ends_a_lockout() {
+    fn touches_that_keep_coming_keep_a_lockout() {
         let mut lockout = Lockout::new();
-        lockout.lock();
-        for _ in 0..1_000 {
-            assert_eq!(lockout.input(TOUCH), Verdict::Ignored);
+        lockout.lock(0);
+        for i in 1..=1_000 {
+            let at = i * (QUIET_MS - 1);
+            assert_eq!(lockout.input(tap(at)), Verdict::Ignored, "{at}");
             assert!(lockout.locked());
         }
         assert_eq!(lockout.input(Input::Button), Verdict::Unlocked);
         assert!(!lockout.locked());
         assert_eq!(lockout.input(Input::Button), Verdict::Pass);
-        assert_eq!(lockout.input(TOUCH), Verdict::Pass);
+        assert_eq!(lockout.input(tap(10_000_000)), Verdict::Pass);
+    }
+
+    /// Two minutes with nothing on the screen, and the next touch ends a
+    /// lockout, and does what it does: the wearer, back at the watch
+    /// later, needn't know there was one.
+    #[test]
+    fn a_touch_after_two_quiet_minutes_ends_a_lockout() {
+        let mut lockout = Lockout::new();
+        lockout.lock(10_000);
+        assert_eq!(lockout.input(tap(10_000 + QUIET_MS - 1)), Verdict::Ignored);
+        let last = 10_000 + QUIET_MS - 1;
+        assert_eq!(lockout.input(tap(last + QUIET_MS)), Verdict::Lapsed);
+        assert!(!lockout.locked());
+        assert_eq!(lockout.input(tap(last + QUIET_MS + 500)), Verdict::Pass);
+    }
+
+    /// A hold that goes on through the quiet doesn't end the lockout when
+    /// it lifts, however long it was: it was down all along. The quiet
+    /// counts from that lift.
+    #[test]
+    fn a_long_hold_lifting_is_no_quiet() {
+        let mut lockout = Lockout::new();
+        lockout.lock(3_000);
+        // Its long press, at 0.6 s, then its release ten minutes later.
+        assert_eq!(lockout.input(touch(4_000, 4_600)), Verdict::Ignored);
+        let lifted = 4_000 + 10 * 60_000;
+        assert_eq!(lockout.input(touch(4_000, lifted)), Verdict::Ignored);
+        assert!(lockout.locked());
+        assert_eq!(lockout.input(tap(lifted + QUIET_MS - 1)), Verdict::Ignored);
+        let last = lifted + QUIET_MS - 1;
+        assert_eq!(lockout.input(tap(last + QUIET_MS)), Verdict::Lapsed);
     }
 
     /// A call's or a ringing alarm's touch goes through a lockout, which
-    /// stays for after.
+    /// stays for after (unless the quiet was over anyway).
     #[test]
     fn a_touch_the_watch_asked_for_passes_a_lockout_and_leaves_it() {
         let mut lockout = Lockout::new();
-        lockout.lock();
-        assert_eq!(lockout.input(ASKED), Verdict::Pass);
+        lockout.lock(0);
+        let asked = Input::Touch {
+            asked: true,
+            start_ms: 1_000,
+            now_ms: 1_000,
+        };
+        assert_eq!(lockout.input(asked), Verdict::Pass);
         assert!(lockout.locked());
-        assert_eq!(lockout.input(TOUCH), Verdict::Ignored);
+        assert_eq!(lockout.input(tap(2_000)), Verdict::Ignored);
     }
 
     /// A night's touches, as the UI takes them: each a still hold of so
     /// many milliseconds (0 for a tap or a swipe, which is never a hold),
-    /// through a lockout that begins when one rests too long. Returns
-    /// which of them did anything.
+    /// a second after the last lifted, through a lockout that begins when
+    /// one rests too long. Returns which of them did anything.
     fn night(holds: &[u32]) -> Vec<bool> {
         let mut lockout = Lockout::new();
+        let mut at = 0;
         holds
             .iter()
             .map(|&held_ms| {
-                let acted = lockout.input(TOUCH) == Verdict::Pass;
+                let start = at + 1_000;
+                at = start + u64::from(held_ms);
+                let acted = lockout.input(touch(start, at)) == Verdict::Pass;
                 if acted && locks(held_ms, 1) {
-                    lockout.lock();
+                    lockout.lock(start + u64::from(STILL_HOLD_MS));
                 }
                 acted
             })
@@ -173,12 +231,18 @@ mod tests {
     }
 
     /// 11-30: the 4678 ms hold locks touch, so the tap on DONE after it
-    /// does nothing, nor what followed.
+    /// does nothing, nor what followed; and the wearer's tap ten minutes
+    /// after the last of it works.
     #[test]
     fn the_second_nights_done_is_ignored() {
         let acted = night(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 4_678, 0, 0, 18_900]);
         assert_eq!(acted[..10], [true; 10]);
         assert_eq!(acted[10..], [false; 3]);
+
+        let mut lockout = Lockout::new();
+        lockout.lock(0);
+        assert_eq!(lockout.input(touch(2_000, 20_900)), Verdict::Ignored);
+        assert_eq!(lockout.input(tap(20_900 + 10 * 60_000)), Verdict::Lapsed);
     }
 }
 
@@ -189,10 +253,16 @@ mod proofs {
     use super::touch_lock::*;
 
     fn any_input() -> Input {
-        match kani::any::<u8>() % 3 {
-            0 => Input::Button,
-            1 => Input::Touch { asked: false },
-            _ => Input::Touch { asked: true },
+        if kani::any() {
+            Input::Button
+        } else {
+            let (start_ms, now_ms): (u64, u64) = (kani::any(), kani::any());
+            kani::assume(start_ms <= now_ms);
+            Input::Touch {
+                asked: kani::any(),
+                start_ms,
+                now_ms,
+            }
         }
     }
 
@@ -231,22 +301,28 @@ mod proofs {
     }
 
     /// Through any four inputs, from either state, with touch locked
-    /// again at any point between them: only the button ends a lockout
-    /// (and always does); a touch is ignored exactly when touch is locked
-    /// and the watch didn't ask for it, and never changes whether it is;
-    /// and nothing but [`Lockout::lock`] starts one.
+    /// again at any point between them (at any time): the button always
+    /// ends a lockout; a touch ends one exactly when it began
+    /// [`QUIET_MS`] or more after every touch and lock before it (none
+    /// that the lockout heard of was down later), and is otherwise
+    /// ignored exactly when the watch didn't ask for it; and nothing but
+    /// [`Lockout::lock`] starts one.
     #[kani::proof]
     #[kani::unwind(5)]
-    fn only_the_button_ends_a_lockout() {
+    fn a_lockout_ends_by_the_button_or_the_quiet() {
         let mut lockout = Lockout::new();
-        if kani::any() {
-            lockout.lock();
-        }
+        // The latest time a touch or a lock was heard of, while locked.
+        let mut latest: Option<u64> = None;
         for _ in 0..4 {
             if kani::any() {
+                let now: u64 = kani::any();
                 let was = lockout.locked();
-                assert_eq!(lockout.lock(), !was);
+                assert_eq!(lockout.lock(now), !was);
                 assert!(lockout.locked());
+                latest = Some(match latest {
+                    Some(l) if was => l.max(now),
+                    _ => now,
+                });
             }
             let was = lockout.locked();
             let input = any_input();
@@ -260,19 +336,42 @@ mod proofs {
                         Verdict::Pass
                     };
                     assert_eq!(verdict, expected);
+                    latest = None;
                 }
-                Input::Touch { asked } => {
-                    assert_eq!(lockout.locked(), was);
-                    let expected = if was && !asked {
-                        Verdict::Ignored
+                Input::Touch {
+                    asked,
+                    start_ms,
+                    now_ms,
+                } => {
+                    if !was {
+                        assert_eq!(verdict, Verdict::Pass);
+                        assert!(!lockout.locked());
                     } else {
-                        Verdict::Pass
-                    };
-                    assert_eq!(verdict, expected);
+                        // Locked, so `latest` holds the lock's time at
+                        // least: the quiet counts from the latest of it
+                        // and every touch since.
+                        let latest_ms = latest.expect("a lockout has a time");
+                        let quiet = start_ms.saturating_sub(latest_ms) >= QUIET_MS;
+                        let expected = if quiet {
+                            Verdict::Lapsed
+                        } else if asked {
+                            Verdict::Pass
+                        } else {
+                            Verdict::Ignored
+                        };
+                        assert_eq!(verdict, expected);
+                        assert_eq!(lockout.locked(), !quiet);
+                        latest = if quiet {
+                            None
+                        } else {
+                            Some(latest.map_or(now_ms, |l| l.max(now_ms)))
+                        };
+                    }
                 }
             }
             kani::cover!(verdict == Verdict::Ignored, "a touch ignored");
             kani::cover!(verdict == Verdict::Unlocked, "the button ending one");
+            kani::cover!(verdict == Verdict::Lapsed, "the quiet ending one");
             kani::cover!(
                 was && verdict == Verdict::Pass,
                 "an asked-for touch through one"

@@ -17,9 +17,11 @@
 //! harm. So once a long press on the lit screen has been held on for
 //! [`STILL_HOLD_MS`] in all, the watch takes it for something lying on
 //! the screen ([`Hold::rests`], [`due`]): the screen goes off, and no
-//! touch does anything, not even waking it, until the button is pressed
-//! ([`Lockout`]). The press that ends it is a press like any other: from
-//! a dark screen, it wakes it.
+//! touch does anything, not even waking it ([`Lockout`]), until the
+//! button is pressed, or until nothing has touched the screen for
+//! [`QUIET_MS`]. The press that ends it is a press like any other: from
+//! a dark screen, it wakes it. So is the touch that comes after the
+//! quiet.
 //!
 //! What it isn't:
 //!
@@ -101,14 +103,34 @@ pub fn due(since_long_press_ms: u32) -> bool {
     since_long_press_ms >= AFTER_LONG_PRESS_MS
 }
 
-/// What the wearer did.
+/// How long nothing must have touched the screen for a lockout to end
+/// by itself: 2 minutes.
+///
+/// A lockout is for while the bedding (or the sleeve) is at it: in the
+/// field log, a night's burst of contact came seconds apart (11-30: the
+/// lockout's last touch lifted 21 s after it began, and nothing touched
+/// the screen again that night). Once that's over, a lockout that lasts
+/// only has the wearer, back at the watch minutes later, find touch dead
+/// and need the button, not knowing why. Two minutes is well past the
+/// gaps within a burst, and well before anyone comes back to the watch
+/// on purpose. Fabric that stays on the screen keeps it locked: each of
+/// its touches starts the quiet over (see [`Lockout::input`]).
+pub const QUIET_MS: u64 = 2 * 60 * 1_000;
+
+/// What the wearer did. Times are milliseconds on any one clock that
+/// doesn't go back (the watch's uptime).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Input {
     Button,
-    /// Any event of a touch. `asked`: a call or a ringing alarm has the
-    /// screen, which a touch answers (see the module docs).
+    /// Any event of a touch: it started at `start_ms` (for a tap or a
+    /// swipe, reported as it lifts, its press; for a long press's
+    /// release, the press too), and it's `now_ms`. `asked`: a call or a
+    /// ringing alarm has the screen, which a touch answers (see the
+    /// module docs).
     Touch {
         asked: bool,
+        start_ms: u64,
+        now_ms: u64,
     },
 }
 
@@ -119,19 +141,29 @@ pub enum Verdict {
     Pass,
     /// The button, ending a lockout: it then does what it always does.
     Unlocked,
+    /// A touch that began [`QUIET_MS`] or more after the last one ended,
+    /// ending a lockout: it then does what it always does.
+    Lapsed,
     /// A touch during a lockout: it does nothing at all.
     Ignored,
 }
 
-/// Whether touch is locked.
+/// Whether touch is locked, and since when nothing has touched the
+/// screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Lockout {
     locked: bool,
+    /// When the last touch the lockout heard of was still down (or the
+    /// lockout began): where [`QUIET_MS`] counts from.
+    touched_ms: u64,
 }
 
 impl Lockout {
     pub const fn new() -> Self {
-        Self { locked: false }
+        Self {
+            locked: false,
+            touched_ms: 0,
+        }
     }
 
     // Unused on the watch, which only asks what to make of each input:
@@ -141,18 +173,45 @@ impl Lockout {
         self.locked
     }
 
-    /// Locks touch; returns whether that's news (for the log, which says
-    /// so once).
-    pub fn lock(&mut self) -> bool {
+    /// Locks touch at `now_ms`, with the hold that locked it still down;
+    /// returns whether that's news (for the log, which says so once).
+    pub fn lock(&mut self, now_ms: u64) -> bool {
+        // A new lockout's quiet counts from now; one already on keeps
+        // the latest it has heard of.
+        self.touched_ms = if self.locked {
+            self.touched_ms.max(now_ms)
+        } else {
+            now_ms
+        };
         !core::mem::replace(&mut self.locked, true)
     }
 
-    /// What to make of `input`. Only the button ends a lockout: nothing
-    /// that touches the screen can, whatever it does, nor does time.
+    /// What to make of `input`. The button ends a lockout, and so does a
+    /// touch that began [`QUIET_MS`] after the last ended. Any other
+    /// touch is ignored, and starts the quiet over from when it ends (or
+    /// from now, if it's still down: a long press's release will say
+    /// when it ended). A release, of a hold that began during the
+    /// lockout, never ends it however long the hold was: its touch began
+    /// before the quiet could.
     pub fn input(&mut self, input: Input) -> Verdict {
         match input {
             Input::Button if core::mem::take(&mut self.locked) => Verdict::Unlocked,
-            Input::Touch { asked: false } if self.locked => Verdict::Ignored,
+            Input::Touch {
+                asked,
+                start_ms,
+                now_ms,
+            } if self.locked => {
+                let quiet = start_ms.saturating_sub(self.touched_ms) >= QUIET_MS;
+                self.touched_ms = self.touched_ms.max(now_ms);
+                if quiet {
+                    self.locked = false;
+                    Verdict::Lapsed
+                } else if asked {
+                    Verdict::Pass
+                } else {
+                    Verdict::Ignored
+                }
+            }
             Input::Button | Input::Touch { .. } => Verdict::Pass,
         }
     }

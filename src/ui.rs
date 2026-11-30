@@ -914,7 +914,8 @@ pub struct App {
     /// night that's as likely bedding as a finger.
     holding: bool,
     /// Whether touch is locked, something having rested on the lit
-    /// screen, until the button is pressed (see [`crate::touch_lock`]).
+    /// screen, until the button is pressed or two quiet minutes pass
+    /// (see [`crate::touch_lock`]).
     touch_lock: touch_lock::Lockout,
     /// What the long press now held on switched, on the alarms' list,
     /// and what it was before: should the hold turn out to be something
@@ -1808,16 +1809,24 @@ impl App {
         // Touch locked, by something resting on the lit screen (see
         // `lock_touch`): no touch does anything, whatever it is (a tap
         // that would wake the screen, the rest of the hold that locked
-        // it and its release, a drag), until the button is pressed. The
-        // press then goes on to do what a press does: from the dark
+        // it and its release, a drag), until the button is pressed, or a
+        // touch comes after two minutes of nothing on the screen. That
+        // press or touch then goes on to do what it does: from the dark
         // screen a lockout leaves, wake it. Bar while a call or a ringing
         // alarm has the screen, whose touches go through, the lockout
-        // staying for after (see `touch_lock`).
+        // staying for after (see `touch_lock`). When a touch started is
+        // from how long it's been down, on this clock: the touch task's
+        // own `start_ms` counts from elsewhere.
         let input = match event {
             InputEvent::Button => Some(touch_lock::Input::Button),
-            InputEvent::Touch(_) => Some(touch_lock::Input::Touch {
-                asked: self.call.is_some() || self.ringing.is_some(),
-            }),
+            InputEvent::Touch(touch) => {
+                let now_ms = now.as_millis();
+                Some(touch_lock::Input::Touch {
+                    asked: self.call.is_some() || self.ringing.is_some(),
+                    start_ms: now_ms.saturating_sub(u64::from(touch.held_ms)),
+                    now_ms,
+                })
+            }
             _ => None,
         };
         match input.map(|input| self.touch_lock.input(input)) {
@@ -1826,6 +1835,11 @@ impl App {
                 defmt::info!("touch: unlocked by the button");
                 #[cfg(not(target_os = "none"))]
                 crate::ui_loop::sim_log("touch: unlocked by the button".into());
+            }
+            Some(touch_lock::Verdict::Lapsed) => {
+                defmt::info!("touch: unlocked after two quiet minutes");
+                #[cfg(not(target_os = "none"))]
+                crate::ui_loop::sim_log("touch: unlocked after two quiet minutes".into());
             }
             Some(touch_lock::Verdict::Pass) | None => {}
         }
@@ -2561,7 +2575,8 @@ impl App {
 
     /// Locks touch, if the long press held on has lasted long enough (see
     /// [`App::lock_at`]): the screen goes off, and stays deaf to touch
-    /// until the button is pressed (see `input`). The rest of the hold
+    /// until the button is pressed, or a touch comes two quiet minutes
+    /// after the last (see `input`). The rest of the hold
     /// is ignored with every other touch; so is its release.
     ///
     /// What the hold switched on the alarms' list at its long press is
@@ -2579,7 +2594,7 @@ impl App {
         if !touch_lock::due(since_ms) {
             return;
         }
-        if self.touch_lock.lock() {
+        if self.touch_lock.lock(now.as_millis()) {
             let held_ms = since_ms.saturating_add(touch_lock::LONG_PRESS_MS);
             defmt::info!("touch: locked: held still {=u32} ms", held_ms);
             #[cfg(not(target_os = "none"))]

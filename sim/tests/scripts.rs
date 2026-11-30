@@ -950,6 +950,32 @@ fn a_press_that_rests_on_a_running_timer_leaves_it_running() {
 /// rests on the way: it moved before it could be a long press. Ten
 /// seconds under the wheel lock nothing, and the time is where the
 /// finger left it.
+/// The first night's touches lock touch; then nothing touches the
+/// screen. Fabric still at it keeps the lockout (a touch a minute later
+/// is ignored, and starts the quiet over); but ten minutes on, the
+/// wearer's tap wakes the watch as any tap would, with no button needed.
+#[test]
+fn a_lockout_ends_after_two_quiet_minutes() {
+    let log = in_bed(
+        "bed-quiet",
+        "tap 46,49 961\nexpect screen-on\n\
+         wait 361ms\nleft\n\
+         wait 1s\npress 45,4\nwait 5767ms\nlift\n\
+         expect not screen-on\n\
+         wait 60s\ntap 40,40\nexpect not screen-on\n\
+         wait 119s\ntap 40,40\nexpect not screen-on\n\
+         wait 10m\ntap 40,40\nexpect screen-on\nexpect clock\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "touch: locked: held still 3000 ms",
+            "touch: unlocked after two quiet minutes",
+        ],
+        "{log}"
+    );
+}
+
 #[test]
 fn a_long_drag_in_the_editor_is_not_locked_out() {
     let (_, log) = in_the_editor(
@@ -991,15 +1017,17 @@ fn a_grid_hold_is_not_locked_out() {
 /// A lockout doesn't take a ringing alarm's touch: one that rings while
 /// touch is locked is still snoozed by a tap, as the watch is asking for
 /// one (the button would stop it for good). The lockout stays: once the
-/// alarm is dealt with, taps wake nothing until the button.
+/// alarm is dealt with, taps wake nothing until the button (here, as
+/// the alarm rings within two minutes of the lockout's last touch).
 #[test]
 fn a_ringing_alarm_is_snoozed_through_a_lockout() {
     let log = in_bed(
         "bed-snooze",
-        "time 2026-11-30 06:50\nalarm 1 07:00 on\n\
+        "time 2026-11-30 06:50\nalarm 1 06:51 on\n\
          button\nleft\nwait 1s\npress 45,4\nwait 5s\nlift\n\
          expect not screen-on\n\
-         until 07:00\nwait 2s\nexpect buzzing\n\
+         # Within two minutes of the lockout's last touch: still locked.\n\
+         until 06:51\nwait 2s\nexpect buzzing\n\
          tap 40,40\nexpect not buzzing\n\
          wait 20s\nexpect not screen-on\ntap 40,40\nexpect not screen-on\n\
          button\nexpect screen-on\n",

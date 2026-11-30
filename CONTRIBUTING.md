@@ -937,7 +937,9 @@ media: PlayPause on the music screen
   was held on for 3 s (`touch_lock`), so the screen went off (the `ui:
   Off by Timer` line after it) and every touch is ignored (their
   `touch:` and `input:` lines still come, but nothing follows them)
-  until **`touch: unlocked by the button`**. A hold that had switched
+  until **`touch: unlocked by the button`**, or **`touch: unlocked
+  after two quiet minutes`** (the first touch to start 2 minutes after
+  the last one ended, which then does what it does). A hold that had switched
   an alarm from its row is put back as it locks: `alarm: ROW switched
   back`. How often it locks by day, and whether a `ui:` line shows the
   wearer pressing the button right after, says whether 3 s is too

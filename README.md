@@ -228,7 +228,8 @@ bar on an edge means there's more that way.
 - **Something resting on the lit screen** (bedding, a sleeve) locks
   touch: once a touch has been held still for 3 seconds, the screen
   goes off, and no touch wakes it or does anything until you press the
-  button (FAQ [D03](#d03-the-screen-went-dark-and-taps-dont-wake-it)).
+  button, or nothing has touched the screen for 2 minutes (FAQ
+  [D03](#d03-the-screen-went-dark-and-taps-dont-wake-it)).
   A finger that slides first (dragging an alarm's time) and a hold on
   the button grid can stay as long as they like.
 - **Media:** double-tap quickly to play or pause, and tap, then tap and
@@ -552,8 +553,11 @@ a finger that forgot itself), and the watch took it for something that
 isn't you: what such a touch does next is anyone's guess (one switched
 an alarm on, two nights running). So it turned the screen off and
 stopped listening to touches, until you press the button; that wakes
-the screen as usual, and touch works again. A call's ANSWER and
-DECLINE, and a ringing alarm's snooze, work throughout.
+the screen as usual, and touch works again. It also ends by itself once
+nothing has touched the screen for 2 minutes: the next tap after that
+works as any tap does, so coming back to the watch later needs no
+button. A call's ANSWER and DECLINE, and a ringing alarm's snooze, work
+throughout.
 
 ### N01: Notifications don't buzz, and the screen stays dim
 
