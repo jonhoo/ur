@@ -68,7 +68,8 @@ on top:
   letters, the app's first and the sender's (Signal from Alice is `S A`:
   `... .-`), briskly: under three quarters of a second for that one,
   about a second for most. More from the same sender within 5 minutes is only a
-  faint tick.
+  faint tick. A setting turns the code off, for one plain short buzz
+  each.
 - **Media gestures:** double-tap to play or pause, and tap, then tap and
   hold, to skip, whether the screen is off, on a glance, or on the clock
   face. A buzz says it took.
@@ -205,11 +206,14 @@ with none in the app's name, the sender's does; with neither, it's one
 short buzz. The same app and sender again within 5 minutes of that is a
 single faint tick, so a conversation spells itself out once, then at
 most every 5 minutes. Messages the watch never buzzed for (in a quiet
-night, or during a call) don't count as the first.
+night, or during a call) don't count as the first. To do without the
+code, turn **MORSE** off on the settings' **NOTIFICATIONS**: every
+notification then has the one short buzz, every time, with no tick for
+a repeat.
 
 **Screens:** swipe right for Today (steps and heart rate by the hour),
 then Last night; left for Alarms, the alarms set in Gadgetbridge,
-the settings (LOOK, then BUTTON GRID), then Info; down for the last three notifications; up for the
+the settings (LOOK, BUTTON GRID, then NOTIFICATIONS), then Info; down for the last three notifications; up for the
 button grid (if on), Music, and Air (while a room sensor is near: its
 CO₂, temperature, humidity and pressure, or those it measures). A short
 bar on an edge means there's more that way.
@@ -262,7 +266,10 @@ change, nor FORCE with schemes of one side only: a tap says why (FAQ
 [button grid](docs/buttons.md), **GRID** for its layout (six buttons,
 or two layers), and **BTHOME KEY** (while presses go over BTHome) for
 the key Home Assistant asks for (see
-[Home Assistant](docs/buttons.md#home-assistant)). To set an alarm or
+[Home Assistant](docs/buttons.md#home-assistant)). On
+**NOTIFICATIONS**, the last, tap **MORSE** to turn the Morse code of
+a notification's buzz off, for one plain short buzz each, or on again.
+To set an alarm or
 timer, tap it, then drag the hours or the minutes up or down: the time
 follows your finger. **DONE** switches the alarm on, unless you
 switched it off there; the button closes it as it is. Alarms set in
