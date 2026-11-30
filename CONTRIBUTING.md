@@ -24,7 +24,8 @@ needs nothing special; LFS stores it.
   `snapshot`, `nav`, `day`, `route`, `arrival`, `calendar` (`clock`'s dates), `decimal`, `gesture`,
   `wake`, `gb`, `phone`, `gb_buckets` and `sleep_hold` (the activity as
   Gadgetbridge fetches it), `live`, `link`, `buttons`, `qr`, `font`,
-  `mcuboot`, `backoff` (retrying sensor setup), `step_counter` (which
+  `mcuboot`, `backoff` (retrying sensor setup), `morse` (a
+  notification's buzz), `step_counter` (which
   of the accelerometer's step counts to believe), `workout` (telling a
   workout from ordinary activity),
   `on_time` (`power`'s hourly split), `fault` (what a HardFault's

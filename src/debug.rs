@@ -35,8 +35,8 @@ static UR_CANVAS: AtomicPtr<Canvas> = AtomicPtr::new(core::ptr::null_mut());
 /// button, pressed twice 0.2 s apart (a double press) if `x` is 2, 2 tap
 /// (held for the top byte's milliseconds, if not 0, to try taps too brief
 /// to be deliberate; see [`crate::wake::deliberate`]), 3 long press, 4–7 swipe up, down, left, right, 8 a
-/// glance, 9 a test notification (`x` picks the title, `y` how many hours
-/// ago it arrived), 10 hang (spin forever, to test what the
+/// glance, 9 a test notification (`x` picks the title, and so how it
+/// buzzes, `y` how many hours ago it arrived), 10 hang (spin forever, to test what the
 /// watchdog records), 11 a `defmt::panic!`, 12 a `core::panic!` as from a
 /// SoftDevice Controller fault (to test what a panic records), 13 a battery
 /// voltage, `x` + 256 × `y` millivolts, from now on instead of the measured
@@ -418,6 +418,14 @@ pub async fn input_task() {
                         "Messages",
                         "\u{201c}Don\u{2019}t\u{201d} \u{2013} Ida\u{2026}",
                     ),
+                    // For the buzz (see `morse`): its longest, `0 0`;
+                    // nothing Morse can spell, for the plain buzz; and
+                    // its shortest, `E`, a lone dot, to tell from a
+                    // repeat's tick (any of these again within five
+                    // minutes).
+                    9 => ("0800 Reminders", "007"),
+                    10 => ("***", "?!"),
+                    11 => ("Email", ""),
                     // Two lines at 2×, about as wide as each other.
                     _ => ("Signal", "Jane Smith"),
                 };

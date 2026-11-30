@@ -64,6 +64,11 @@ on top:
   time left (each one's, soonest first), under the time. While Google
   Maps, OsmAnd, or CoMaps navigates, so does the next turn, with two taps
   as it comes within 50 m.
+- **Notifications you can feel:** each buzzes the Morse code of two
+  letters, the app's first and the sender's (Signal from Alice is `S A`:
+  `... .-`), briskly: two thirds of a second for that one, about a
+  second for most. More from the same sender within 5 minutes is only a
+  faint tick.
 - **Media gestures:** double-tap to play or pause, and tap, then tap and
   hold, to skip, whether the screen is off, on a glance, or on the clock
   face. A buzz says it took.
@@ -188,6 +193,17 @@ if it's short (the app's name, for one with neither sender nor title).
 If you turn your wrist to look within 20 seconds of that screen going
 dark again, without having touched the watch, it shows once more, rather
 than the time, without the buzz.
+
+The buzz is Morse code: the first letter or digit (A to Z, 0 to 9) of
+the app's name, a pause, then that of who it's from. A dot is a 40 ms
+tap and a dash a 120 ms buzz, so `S A` takes two thirds of a second, and
+the longest there is (`0 0`) under two. With no sender, or none with
+such a letter (a name in Cyrillic, say), the app's letter plays alone;
+with none in the app's name, the sender's does; with neither, it's one
+short buzz. The same app and sender again within 5 minutes of that is a
+single faint tick, so a conversation spells itself out once, then at
+most every 5 minutes. Messages the watch never buzzed for (in a quiet
+night, or during a call) don't count as the first.
 
 **Screens:** swipe right for Today (steps and heart rate by the hour),
 then Last night; left for Alarms, the alarms set in Gadgetbridge,

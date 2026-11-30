@@ -23,7 +23,9 @@ optionally with `:X,Y`), in canvas pixels (0–79);
 in the medium face,
 `notify:5,0` a short one, big, `notify:6,0` and `notify:7,0`
 every ASCII symbol between them, `notify:8,0` curly quotes, a dash, and an
-ellipsis; `notify:X,H` arrived H
+ellipsis, and, for the buzz, `notify:9,0` its longest Morse code (`0 0`),
+`notify:10,0` one with nothing to spell (the plain buzz), and
+`notify:11,0` its shortest (`E`, a dot); `notify:X,H` arrived H
 hours ago, for the history's arrival times). `hang`, `panic` (a `defmt::panic!`) and `fault` (a
 `core::panic!` as from a SoftDevice Controller fault, at "line" Y;
 `fault:1,Y` with a long file name) and `hardfault` (a HardFault: a precise

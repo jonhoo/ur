@@ -101,6 +101,8 @@ mod live;
 #[path = "../../src/minute_ring.rs"]
 #[allow(dead_code)]
 mod minute_ring;
+#[path = "../../src/morse.rs"]
+mod morse;
 #[path = "../../src/motor.rs"]
 #[allow(dead_code)]
 mod motor;

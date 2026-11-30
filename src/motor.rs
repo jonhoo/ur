@@ -10,6 +10,9 @@
 //! tick) and how often. InfiniTime drives it the same way. (The PWM
 //! peripheral could run it at part duty, as wasp-os does, but pulse
 //! lengths alone give a gentle start, without tying up a peripheral.)
+//!
+//! Most patterns are constants. A notification's is made as it arrives:
+//! the Morse code of who it's from (see [`crate::morse`]).
 
 #[cfg(target_os = "none")]
 use embassy_futures::select::{Either, select};
@@ -21,11 +24,12 @@ use embassy_time::Duration;
 #[cfg(target_os = "none")]
 use embassy_time::Timer;
 
+use crate::morse::{self, Initials};
+
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(PartialEq, Eq))]
 pub struct Pattern {
-    /// Alternating on/off durations in milliseconds, starting with "on".
-    steps: &'static [u16],
+    steps: Source,
     /// Where to loop back to once the steps run out, until replaced (calls,
     /// alarms): an even index, so an "on". `None` plays once.
     repeat_from: Option<u8>,
@@ -54,14 +58,48 @@ impl Pattern {
             }
             assert!(ms > 0);
         }
-        Self { steps, repeat_from }
+        Self {
+            steps: Source::Fixed(steps),
+            repeat_from,
+        }
+    }
+
+    /// A notification's Morse code, played once. (No checks, as none of
+    /// [`Pattern::new`]'s apply to what doesn't repeat; that its steps
+    /// take time is [`morse`]'s to check.)
+    pub fn morse(initials: Initials) -> Self {
+        Self {
+            steps: Source::Morse(initials),
+            repeat_from: None,
+        }
+    }
+
+    /// Its on/off durations in milliseconds, starting with "on".
+    pub fn steps(&self) -> Steps {
+        match self.steps {
+            Source::Fixed(steps) => Steps::Fixed(steps),
+            Source::Morse(initials) => Steps::Morse(initials.steps()),
+        }
     }
 
     pub const STOP: Self = Self::new(&[], None);
-    /// A notification: noticeable, but brief.
+    /// Something to notice, briefly: a long press that took, a banner
+    /// about the watch itself, and a notification with no letter or
+    /// digit to spell in Morse (see [`Pattern::morse`]).
     pub const NOTIFY: Self = Self::new(&[60], None);
+    /// A notification again, soon after its Morse code (see
+    /// [`morse::Recent`]): a tick too short for the motor to get up to
+    /// speed, fainter than [`Pattern::NOTIFY`].
+    pub const TICK: Self = Self::new(&[morse::TICK_MS], None);
     /// The next turn is near (see [`crate::route`]): two taps, so it isn't
     /// taken for a notification.
+    ///
+    /// TODO: since notifications play Morse code, it can be: two short
+    /// pulses are close to an `I` (`..`, an app whose name starts with
+    /// one, with no sender), though these are longer (60 ms each, to a
+    /// dot's 40) and further apart (120 ms, to 60). Tell on the wrist
+    /// whether they're mixed up; if so, a pattern Morse has no symbol
+    /// for (six dots, say) would be free of it.
     pub const TURN: Self = Self::new(&[60, 120, 60], None);
     /// Incoming call: rings until stopped.
     pub const RING: Self = Self::new(&[400, 600], Some(0));
@@ -80,6 +118,35 @@ impl Pattern {
     /// for it rather than wearing it. (At 80 % on, it costs a few mAh over
     /// [`crate::ui`]'s two minutes of it, a percent or two of the battery.)
     pub const FIND: Self = Self::new(&[800, 200], Some(0));
+}
+
+/// Where a pattern's steps come from.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "none"), derive(PartialEq, Eq))]
+enum Source {
+    /// A constant's.
+    Fixed(&'static [u16]),
+    /// Worked out when played, from the few bytes that say which
+    /// symbols: a request then stays small, where the steps themselves
+    /// would be 40 bytes of every one.
+    Morse(Initials),
+}
+
+/// A pattern's steps (see [`Pattern::steps`]): a slice of them.
+pub enum Steps {
+    Fixed(&'static [u16]),
+    Morse(morse::Steps),
+}
+
+impl core::ops::Deref for Steps {
+    type Target = [u16];
+
+    fn deref(&self) -> &[u16] {
+        match self {
+            Self::Fixed(steps) => steps,
+            Self::Morse(steps) => steps.as_slice(),
+        }
+    }
 }
 
 /// Two quick pulses and a pause.
@@ -178,9 +245,13 @@ pub fn take_request() -> Option<Pattern> {
 
 #[cfg(not(target_os = "none"))]
 impl Pattern {
-    /// Its on/off durations in milliseconds, starting with "on".
-    pub fn steps(&self) -> &'static [u16] {
-        self.steps
+    /// How many symbols of Morse code it plays, if that's what it is:
+    /// for the simulator's log.
+    pub fn morse_symbols(&self) -> Option<u8> {
+        match self.steps {
+            Source::Fixed(_) => None,
+            Source::Morse(initials) => Some(initials.symbols()),
+        }
     }
 
     /// Where it loops back to once the steps run out, if it repeats.
@@ -195,9 +266,10 @@ pub async fn motor_task(mut motor: Output<'static>) {
     let mut pattern = REQUEST.wait().await;
     loop {
         // Play `pattern`; if a new request arrives mid-way, switch to it.
+        let steps = pattern.steps();
         let mut from = 0;
         let interrupted = 'play: loop {
-            for (i, &ms) in pattern.steps.iter().enumerate().skip(from) {
+            for (i, &ms) in steps.iter().enumerate().skip(from) {
                 if i % 2 == 0 {
                     motor.set_low();
                 } else {
@@ -210,9 +282,7 @@ pub async fn motor_task(mut motor: Output<'static>) {
                 }
             }
             match pattern.repeat_from {
-                Some(start) if usize::from(start) < pattern.steps.len() => {
-                    from = usize::from(start)
-                }
+                Some(start) if usize::from(start) < steps.len() => from = usize::from(start),
                 _ => break None,
             }
         };

@@ -14,7 +14,8 @@
 //! - [`brightness`]: how bright the backlight is.
 //! - [`touch`] / [`gesture`], the button task here: input, delivered
 //!   through [`INPUT`].
-//! - [`motor`]: vibration patterns.
+//! - [`motor`] / [`morse`]: vibration patterns, and a notification's:
+//!   the Morse code of who it's from.
 //! - [`alarm`]: when alarms (smart wake, at a time, from the phone, timer)
 //!   ring.
 //! - [`battery`]: battery voltage and charge state.
@@ -115,6 +116,7 @@ mod log_pack;
 mod log_ring;
 mod mcuboot;
 mod minute_ring;
+mod morse;
 mod motor;
 mod nav;
 mod nvmc;

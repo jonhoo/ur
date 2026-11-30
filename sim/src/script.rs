@@ -1177,6 +1177,9 @@ pub fn test_notification(n: u8) -> (&'static str, &'static str) {
             "Messages",
             "\u{201c}Don\u{2019}t\u{201d} \u{2013} Ida\u{2026}",
         ),
+        9 => ("0800 Reminders", "007"),
+        10 => ("***", "?!"),
+        11 => ("Email", ""),
         _ => ("Signal", "Jane Smith"),
     }
 }

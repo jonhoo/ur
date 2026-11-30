@@ -2203,9 +2203,49 @@ fn a_look_just_after_a_notification_shows_it_again() {
          wait 2s\nexpect screen-on\nwait 3s\nexpect not screen-on\n\
          glance\nwait 1s\nexpect dim\nexpect glance\n",
     );
-    assert_eq!(log.matches("buzz: notify").count(), 1, "{log}");
+    assert_eq!(log.matches("buzz: morse").count(), 1, "{log}");
     let shot = |name| std::fs::read(dir.join(name)).expect("the script took it");
     assert!(shot("first.png") == shot("again.png"), "{log}");
+}
+
+/// A notification buzzes the Morse code of its app's and its sender's
+/// first letters (`S A`: 660 ms); the same again soon after only ticks,
+/// though another sender with the same initial doesn't, and nor does the
+/// same one five minutes on. With no sender, the app's letter alone
+/// (`E`: a dot); with nothing to spell, the plain buzz; and the longest
+/// there is (`0 0`) is over within two seconds. A repeat that comes
+/// while its code still plays doesn't cut it short with a tick.
+#[test]
+fn notifications_buzz_in_morse() {
+    let (_, log) = passes(
+        "morse-buzz",
+        "connect\nnotify Signal Alice\nwait 20s\nnotify Signal Alice\nwait 20s\n\
+         notify Signal Anna\nwait 20s\nnotify Signal Alice\nwait 20s\n\
+         notify 11\nwait 20s\nnotify 10\nwait 20s\nnotify 10\nwait 20s\n\
+         notify 9\nwait 1.8s\nexpect buzzing\nwait 0.2s\nexpect not buzzing\n\
+         wait 5m\nnotify Signal Alice\nwait 0.3s\nnotify Signal Alice\nwait 0.3s\n\
+         expect buzzing\nwait 0.1s\nexpect not buzzing\nnotify Signal Alice\nwait 20s\n",
+    );
+    let buzzes: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("buzz: ").map(|(_, buzz)| buzz))
+        .collect();
+    assert_eq!(
+        buzzes,
+        [
+            "morse, 2 symbols, 660 ms",
+            "tick",
+            "morse, 2 symbols, 660 ms",
+            "tick",
+            "morse, 1 symbol, 40 ms",
+            "notify",
+            "tick",
+            "morse, 2 symbols, 1880 ms",
+            "morse, 2 symbols, 660 ms",
+            "tick",
+        ],
+        "{log}"
+    );
 }
 
 /// Later than that (20 s after it went dark), a look is for the time, as

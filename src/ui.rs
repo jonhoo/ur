@@ -196,7 +196,8 @@
 //! From the phone:
 //!
 //! - Notifications: a banner over the bottom of the screen (the app, then
-//!   who it's from) for [`BANNER_TIME`] and a short buzz. If the screen was
+//!   who it's from) for [`BANNER_TIME`] and a buzz that says the same in
+//!   Morse code (see [`App::buzz_notification`]). If the screen was
 //!   off, the notification gets the whole (dim) screen instead, like a
 //!   glance, as a history page shows it (see [`Theme::notification`]), and the
 //!   screen sleeps again after; turning the wrist to look within
@@ -290,6 +291,7 @@ use crate::canvas::{Canvas, Sweep, marquee_cycle};
 use crate::clock::DateTime;
 use crate::game::{self, Game};
 use crate::gb::{CallAction, MusicCommand, Outgoing};
+use crate::morse::{self, Initials};
 use crate::motor::{self, Pattern};
 use crate::nav::{self, Place, Side};
 use crate::palette::{self, Color, Palette};
@@ -747,6 +749,12 @@ pub struct App {
     pub themes: ThemeChoice,
     connected: bool,
     notifications: Notifications,
+    /// The notifications that buzzed their Morse code lately: the same
+    /// again soon after only ticks (see [`App::buzz_notification`]).
+    recent_buzzes: morse::Recent,
+    /// Until when the last notification's Morse code plays: a repeat
+    /// before then would cut it short.
+    morse_until: Instant,
     banner: Option<Banner>,
     /// The screen woke only to show a notification; sleep again after it.
     brief_wake: bool,
@@ -949,6 +957,8 @@ impl App {
             themes,
             connected: false,
             notifications: Notifications::default(),
+            recent_buzzes: morse::Recent::new(),
+            morse_until: Instant::MIN,
             banner: None,
             brief_wake: false,
             missed_until: None,
@@ -2998,7 +3008,7 @@ impl App {
             // Its text scrolls from the last input (see `render`).
             self.last_input = now;
             if !self.night.quiet() {
-                motor::buzz(Pattern::NOTIFY);
+                self.buzz_notification(now);
             }
             return;
         }
@@ -3029,7 +3039,12 @@ impl App {
         // Not over a call, a ringing alarm, or the phone looking for the
         // watch, which would go quiet.
         if !self.ringing_any() {
-            motor::buzz(Pattern::NOTIFY);
+            match shows {
+                Shows::Newest => self.buzz_notification(now),
+                // What the watch has to say for itself has no sender to
+                // spell: the plain buzz, which no Morse code is.
+                _ => motor::buzz(Pattern::NOTIFY),
+            }
         }
         if !self.awake {
             self.awake = true;
@@ -3048,6 +3063,61 @@ impl App {
                 .ok()
                 .and_then(NonZeroU32::new);
         }
+    }
+
+    /// The buzz for the newest notification, for when it's to have one
+    /// (the caller's to say: not in the quiet night, nor over what
+    /// rings).
+    ///
+    /// It's the Morse code of the first letter or digit of the app, then
+    /// of who it's from, as the banner names them (see
+    /// [`Initials::of`]), so the wrist says roughly what came in. The
+    /// same app and sender again within [`morse::REPEAT_WINDOW_S`] of
+    /// that is a faint tick ([`Pattern::TICK`]): a conversation spells
+    /// itself out once, not with every message. With nothing to spell
+    /// (neither has a letter or digit of ASCII's), the plain buzz that
+    /// every notification once had.
+    ///
+    /// A newer buzz replaces whatever plays (see [`motor`]), so a repeat
+    /// that comes while a code still plays (messages often come in
+    /// twos and threes) has no tick: it would cut the code short, its
+    /// own most likely, and the code says all the tick would. A
+    /// notification from someone else does cut it short, for its own.
+    /// TODO: play the newer code after the older one instead, if codes
+    /// cut short turn out to be common (two conversations at once).
+    ///
+    /// The log says which of these it was, and how many symbols, but
+    /// never which symbols: the sender's is a letter of a contact's
+    /// name. (Nor how long the code took, which would narrow the
+    /// letters down.)
+    fn buzz_notification(&mut self, now: Instant) {
+        let Some(newest) = self.notifications.list.first() else {
+            return;
+        };
+        let key = morse::Key::of(newest.app.chars(), newest.who.chars());
+        // Seconds since boot wrap after 136 years, as `Recent` allows.
+        let repeat = self.recent_buzzes.repeats(key, now.as_secs() as u32);
+        let initials = Initials::of(newest.app.chars(), newest.who.chars());
+        motor::buzz(match (repeat, initials) {
+            (true, _) if now < self.morse_until => {
+                defmt::info!("notify: repeat, while a code plays");
+                return;
+            }
+            (true, _) => {
+                defmt::info!("notify: repeat tick");
+                Pattern::TICK
+            }
+            (false, Some(initials)) => {
+                defmt::info!("notify: morse, symbols: {}", initials.symbols());
+                let ms = initials.steps().total_ms();
+                self.morse_until = now + Duration::from_millis(ms.into());
+                Pattern::morse(initials)
+            }
+            (false, None) => {
+                defmt::info!("notify: plain, nothing to spell");
+                Pattern::NOTIFY
+            }
+        });
     }
 
     /// Once a second: starts or ends the quiet night, and rings any alarm
