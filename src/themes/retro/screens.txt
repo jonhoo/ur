@@ -45,9 +45,10 @@ shot night-last-night.png
 button
 wait 1s
 
-# Right: the alarms (and one in the editor), the phone's, the two
-# settings screens (the look's, the grid's, and its key), the info, and
-# storage mode's prompt.
+# Right: the alarms (and one in the editor), the phone's, the three
+# settings screens (the look's, the grid's, and its key, and the
+# notifications', with MORSE on and off), the info, and storage mode's
+# prompt.
 left
 wait 1s
 shot night-alarms.png
@@ -72,6 +73,14 @@ tap
 wait 1s
 shot night-bthome-key.png
 tap
+wait 1s
+left
+wait 1s
+shot night-notifications-settings.png
+tap 40,20
+wait 1s
+shot night-notifications-settings-off.png
+tap 40,20
 wait 1s
 left
 wait 1s
@@ -235,6 +244,14 @@ tap
 wait 1s
 left
 wait 1s
+shot day-notifications-settings.png
+tap 40,20
+wait 1s
+shot day-notifications-settings-off.png
+tap 40,20
+wait 1s
+left
+wait 1s
 shot day-info.png
 long 40,40
 wait 1s
@@ -292,6 +309,7 @@ button
 wait 1s
 
 # Switching off, last: storage mode, from the info screen.
+left
 left
 left
 left

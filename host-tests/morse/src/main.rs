@@ -501,6 +501,35 @@ mod tests {
         }
         assert!(!recent.repeats(keys[0], 22));
     }
+
+    // ==========================================================================
+    // The setting
+    // ==========================================================================
+
+    /// Nothing stored reads as zero (see `ui_loop::Stored::load`), and a
+    /// watch updated from before the setting has nothing stored: it must
+    /// keep its code. So must any byte but off's, which no release has
+    /// written.
+    #[test]
+    fn only_a_stored_off_is_off() {
+        assert_eq!(Setting::default(), Setting::On);
+        assert_eq!(Setting::On.to_byte(), 0);
+        for byte in 0..=u8::MAX {
+            let expected = if byte == 1 { Setting::Off } else { Setting::On };
+            assert_eq!(Setting::from_byte(byte), expected, "{byte}");
+        }
+    }
+
+    #[test]
+    fn the_setting_is_stored_as_it_reads() {
+        for setting in [Setting::On, Setting::Off] {
+            assert_eq!(Setting::from_byte(setting.to_byte()), setting);
+            // A tap goes to the other, and another back.
+            assert_ne!(setting.next(), setting);
+            assert_eq!(setting.next().next(), setting);
+            assert_ne!(setting.name(), setting.next().name());
+        }
+    }
 }
 
 #[cfg(test)]

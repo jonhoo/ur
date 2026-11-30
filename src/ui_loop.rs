@@ -45,7 +45,7 @@ use crate::touch::Touch;
 use crate::ui::{App, Force, PhoneEvent, Status, ThemeChoice, View};
 use crate::{
     activity, alarm, aranet, ble, brightness, buttons, clock, debug, dfu, gb, geo, glance, live,
-    power, sleep, storage, temperature, themes, touch, ui,
+    morse, power, sleep, storage, temperature, themes, touch, ui,
 };
 
 // ==============================================================================
@@ -265,6 +265,7 @@ pub struct Settings {
     brightness: brightness::Setting,
     buttons: buttons::Setting,
     grid: buttons::Layout,
+    morse: morse::Setting,
     alarms: alarm::Settings,
 }
 
@@ -276,6 +277,7 @@ impl Settings {
             brightness: app.brightness,
             buttons: app.buttons,
             grid: app.grid_layout,
+            morse: app.morse,
             alarms: app.alarms,
         }
     }
@@ -287,6 +289,7 @@ impl Settings {
         app.brightness = self.brightness;
         app.buttons = self.buttons;
         app.grid_layout = self.grid;
+        app.morse = self.morse;
         app
     }
 }
@@ -343,6 +346,8 @@ impl Stored {
         let brightness = brightness::Setting::from_byte(load_u8(storage::key::BRIGHTNESS).await);
         let buttons = buttons::Setting::from_byte(load_u8(storage::key::BUTTONS).await);
         let grid = buttons::Layout::from_byte(load_u8(storage::key::GRID).await);
+        // Nothing stored (a watch updated from before the setting) is on.
+        let morse = morse::Setting::from_byte(load_u8(storage::key::MORSE).await);
         if let Some(location) = storage::load(storage::key::LOCATION).await {
             // An old fix, for the sunrise: not one to judge the room
             // sensors by.
@@ -363,6 +368,7 @@ impl Stored {
                 brightness,
                 buttons,
                 grid,
+                morse,
                 alarms,
             },
             phone_alarms,
@@ -410,6 +416,10 @@ pub async fn save_changes(before: Settings, app: &mut App) {
     if app.grid_layout != before.grid {
         info!("grid: {=str}", app.grid_layout.name());
         storage::save(storage::key::GRID, &[app.grid_layout.to_byte()]).await;
+    }
+    if app.morse != before.morse {
+        info!("morse: {=str}", app.morse.name());
+        storage::save(storage::key::MORSE, &[app.morse.to_byte()]).await;
     }
     // Edited, switched, or (a one-off alarm) rung and switched off.
     if app.alarms != before.alarms {

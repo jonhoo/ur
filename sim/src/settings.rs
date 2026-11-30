@@ -7,7 +7,7 @@
 use crate::storage::{self, key};
 use crate::themes::{self, Theme as _};
 use crate::watch::run;
-use crate::{alarm, brightness, buttons, geo};
+use crate::{alarm, brightness, buttons, geo, morse};
 
 /// The stored settings, a line each; what isn't stored says so (the UI
 /// then starts with its default).
@@ -70,6 +70,12 @@ async fn read() -> Vec<String> {
             buttons::Layout::from_byte(byte).name().to_owned()
         });
     lines.push(format!("grid layout: {value}"));
+    let value = storage::load::<1>(key::MORSE)
+        .await
+        .map_or_else(none, |[byte]| {
+            morse::Setting::from_byte(byte).name().to_owned()
+        });
+    lines.push(format!("morse: {value}"));
 
     let value = storage::load(key::ALARMS).await.map_or_else(none, |bytes| {
         let alarms = alarm::Settings::from_bytes(bytes);

@@ -294,6 +294,99 @@ fn force_pins_the_side_across_a_reboot() {
     assert!(settings(&log).contains(&"force: NONE"), "{log}");
 }
 
+/// Every buzz the log has, in order, by its pattern's name.
+fn buzzes(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter_map(|line| line.split_once("buzz: ").map(|(_, buzz)| buzz))
+        .collect()
+}
+
+/// Taps MORSE, the one row of the settings' NOTIFICATIONS (right of the
+/// clock, past the alarms, LOOK and BUTTON GRID), from the screen off
+/// (the button wakes it), then goes back to the clock.
+const TAP_MORSE: &str =
+    "button\nwait 1s\nleft\nleft\nleft\nleft\nwait 1s\ntap 40,20\nwait 1s\nbutton\nwait 1s\n";
+
+/// One from Alice on Signal, then another 20 s on: its code, then a
+/// repeat's tick, with MORSE on.
+const TWO_FROM_ALICE: &str = "notify Signal Alice\nwait 20s\nnotify Signal Alice\nwait 20s\n";
+
+/// With the settings' MORSE off, a notification has the plain buzz, and
+/// so has the same one again just after: no code, and no repeat's tick.
+/// That's kept across a reboot (the battery running flat, then the
+/// charger) and between runs. Turned back on, the next one plays its
+/// code, though the same came within the window while it was off: what
+/// played no code is no code's repeat.
+#[test]
+fn morse_off_is_the_plain_buzz_across_a_reboot() {
+    let dir = dir("flash-morse");
+    let flash = dir.join("flash.bin");
+    let flash = flash.to_str().expect("UTF-8");
+    // On, as a watch with nothing stored is; then off.
+    let script = format!(
+        "connect\n{TWO_FROM_ALICE}settings\necho off\n{TAP_MORSE}{TWO_FROM_ALICE}\
+         battery 3300\nwait 90s\nexpect off\nbattery 3500 charging\nwait 5s\n\
+         expect not off\necho rebooted\nconnect\n{TWO_FROM_ALICE}settings\n"
+    );
+    let (ok, log) = run(&dir, "off.txt", &script, &["--flash", flash]);
+    assert!(ok, "{log}");
+    let (on, rest) = log.split_once("] off\n").expect("the script's echo");
+    let (off, rebooted) = rest.split_once("] rebooted\n").expect("the script's echo");
+    assert!(settings(on).contains(&"morse: not stored"), "{log}");
+    assert_eq!(buzzes(on), ["morse, 2 symbols, 720 ms", "tick"], "{log}");
+    assert!(off.contains("booted"), "{log}");
+    // (What else buzzes in between, a flat battery or the charger,
+    // isn't this test's: only that no notification's is a code or a
+    // tick.)
+    let plain = |part| {
+        let buzzes = buzzes(part);
+        let notify = buzzes.iter().filter(|&&buzz| buzz == "notify").count();
+        let coded = buzzes
+            .iter()
+            .any(|buzz| buzz.starts_with("morse") || buzz == &"tick");
+        notify == 2 && !coded
+    };
+    assert!(plain(off), "{log}");
+    assert!(plain(rebooted), "{log}");
+    assert!(settings(rebooted).contains(&"morse: OFF"), "{log}");
+
+    // The next run boots with it off; a tap turns it on again.
+    let script = format!("connect\n{TWO_FROM_ALICE}echo on\n{TAP_MORSE}{TWO_FROM_ALICE}settings\n");
+    let (ok, log) = run(&dir, "on.txt", &script, &["--flash", flash]);
+    assert!(ok, "{log}");
+    let (off, on) = log.split_once("] on\n").expect("the script's echo");
+    assert_eq!(buzzes(off), ["notify", "notify"], "{log}");
+    assert_eq!(buzzes(on), ["morse, 2 symbols, 720 ms", "tick"], "{log}");
+    assert!(settings(on).contains(&"morse: ON"), "{log}");
+}
+
+/// The byte MORSE is stored as: off is 1, and anything else is on, as
+/// nothing stored is (a watch updated from before the setting), so only
+/// a wearer who turned it off has the plain buzz.
+#[test]
+fn morse_is_on_unless_stored_as_off() {
+    for (stored, shown, buzz) in [
+        ("", "not stored", "morse, 2 symbols, 720 ms"),
+        ("store 46 00\n", "ON", "morse, 2 symbols, 720 ms"),
+        ("store 46 01\n", "OFF", "notify"),
+        ("store 46 02\n", "ON", "morse, 2 symbols, 720 ms"),
+    ] {
+        let dir = dir("flash-morse-stored");
+        let flash = dir.join("flash.bin");
+        let flash = flash.to_str().expect("UTF-8");
+        let (ok, log) = run(&dir, "store.txt", stored, &["--flash", flash]);
+        assert!(ok, "{log}");
+        let script = "settings\nconnect\nnotify Signal Alice\nwait 20s\n";
+        let (ok, log) = run(&dir, "boot.txt", script, &["--flash", flash]);
+        assert!(ok, "{log}");
+        assert!(
+            settings(&log).contains(&format!("morse: {shown}").as_str()),
+            "{stored}: {log}"
+        );
+        assert_eq!(buzzes(&log), [buzz], "{stored}: {log}");
+    }
+}
+
 #[test]
 fn switching_off_and_on_boots_from_flash() {
     let dir = dir("flash-reboot");

@@ -10,6 +10,9 @@
 //! [`REPEAT_WINDOW_S`] of its code, see [`Recent`]) is only a faint tick:
 //! a conversation's every message needn't spell itself out.
 //!
+//! For those who'd rather not, [`Setting`] turns all of it off: every
+//! notification then has the plain short buzz it had before.
+//!
 //! The timings below are the feel of it, and are meant to be tuned on
 //! the wrist.
 //!
@@ -440,5 +443,55 @@ impl Recent {
             });
         self.played[i] = Some((key, now_s));
         false
+    }
+}
+
+// ==============================================================================
+// The setting
+// ==============================================================================
+
+/// Whether notifications buzz in Morse code at all (the settings' MORSE,
+/// under NOTIFICATIONS). Off, each has the one short buzz that every
+/// notification had before the code, every time: no code, and no tick
+/// for a repeat either, as a tick means "the same as the code you just
+/// felt", and there was none.
+///
+/// On unless turned off: the code is what a watch that never stored this
+/// (0.12.2-rc.3 and before) plays.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Setting {
+    #[default]
+    On,
+    Off,
+}
+
+impl Setting {
+    /// As stored (`storage::key::MORSE`). Nothing stored reads as zero,
+    /// which is why on is zero: a watch updated from before the setting
+    /// keeps its code. Unknown values (none yet) read as the default too.
+    pub fn from_byte(byte: u8) -> Self {
+        match byte {
+            1 => Self::Off,
+            _ => Self::On,
+        }
+    }
+
+    pub fn to_byte(self) -> u8 {
+        self as u8
+    }
+
+    /// The other one (a tap on MORSE).
+    pub fn next(self) -> Self {
+        match self {
+            Self::On => Self::Off,
+            Self::Off => Self::On,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::On => "ON",
+            Self::Off => "OFF",
+        }
     }
 }

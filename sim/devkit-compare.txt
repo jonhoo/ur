@@ -96,6 +96,9 @@ wait 1s
 compare 11a-settings-grid
 left
 wait 1s
+compare 11a-settings-notifications
+left
+wait 1s
 compare 11a-info
 long 40,40
 wait 1s

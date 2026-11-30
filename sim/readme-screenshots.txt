@@ -21,6 +21,7 @@ left
 left
 left
 left
+left
 wait 6.8s
 shot info.png
 

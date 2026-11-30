@@ -22,7 +22,8 @@ wait 1.5s
 # Finding it
 # ==============================================================================
 
-# Left of the clock: Alarms, the two settings screens, then Info.
+# Left of the clock: Alarms, the three settings screens, then Info.
+left
 left
 left
 left
@@ -82,11 +83,13 @@ left
 left
 left
 left
+left
 long
 tap
 expect off
 button
 wait 2s
+left
 left
 left
 left
@@ -121,11 +124,13 @@ left
 left
 left
 left
+left
 long
 tap
 expect off
 button
 wait 2s
+left
 left
 left
 left

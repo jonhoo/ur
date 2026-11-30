@@ -84,6 +84,9 @@ pub mod key {
     /// 2^, the hidden puzzle: its board, score and best (see
     /// [`crate::game::Game::to_bytes`]), saved as the wearer leaves it.
     pub const GAME: u8 = 45;
+    /// Whether notifications buzz in Morse code; see
+    /// [`crate::morse::Setting`].
+    pub const MORSE: u8 = 46;
     /// Written only by builds with the `flash-stress` feature (see
     /// `flash_stress.rs`); a dev kit that ran one may hold it.
     #[allow(dead_code)] // Used only by those builds.

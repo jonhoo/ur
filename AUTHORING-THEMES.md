@@ -336,10 +336,10 @@ Each draws its screen from scratch: clear the canvas first, then draw.
 | `editor`, `ringing`, `find`, `call`, `pairing`, `update`, `off` | What takes the screen over: the alarm editor, an alarm or timer ringing, "find my watch", a call, pairing, an update, switching off |
 | `charged` | The charge just finished on the cradle, for a few seconds with a buzz, to be seen from across the room: in the scheme's palette, never the dim look, a bolt (or whatever the theme draws a charge as), big, and a word ("FULL"), not the percentage, which may still be catching up (Retro: its battery's bolt, big; Living Tokyo: the city under a full moon, struck by lightning) |
 
-`settings` draws both settings screens, LOOK (THEME, FORCE, LIGHT) and
+`settings` draws every settings screen, LOOK (THEME, FORCE, LIGHT),
 BUTTON GRID (BUTTONS, GRID, and BTHOME KEY while the grid's presses go
-over BTHome), and any the UI adds: a `SettingsPage` is a title and up
-to three rows, each already in words (`label`, `value`), so the theme
+over BTHome) and NOTIFICATIONS (MORSE), and any the UI adds: a
+`SettingsPage` is a title and up to three rows, each already in words (`label`, `value`), so the theme
 only lays them out and styles them. Style each row by its `kind`:
 `Choice`, a value a tap steps on; `Fixed`, one that can't change in
 this build (THEME with one scheme for the side, FORCE with schemes of

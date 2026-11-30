@@ -106,8 +106,14 @@ wait 1s
 left
 wait 1s
 shot 11-settings-grid.png
+# The notifications', then Info, in the time Info alone used to take (a
+# swipe's sweep is 7/15 s, which the two waits are a second less), so
+# that every screenshot after these is at the instant it always was.
 left
-wait 1s
+wait 266.667ms
+shot 11-settings-notifications.png
+left
+wait 266.666ms
 shot 11a-info.png
 button
 wait 1s
@@ -361,14 +367,16 @@ expect clock
 # ==============================================================================
 
 # Storage mode: a long press on the info screen (right of the alarms,
-# the phone's alarms, and the two settings screens) offers it, a tap
-# confirms.
+# the phone's alarms, and the three settings screens) offers it, a tap
+# confirms. (The wait is a second less a swipe's sweep, as above: there
+# was a settings screen, and so a swipe, fewer.)
 left
 left
 left
 left
 left
-wait 1s
+left
+wait 533.333ms
 long 40,40
 wait 1s
 shot 20-storage-prompt.png

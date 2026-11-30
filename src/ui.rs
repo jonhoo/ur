@@ -91,7 +91,9 @@
 //!   row moves: with one scheme for the side showing, THEME can't change,
 //!   nor FORCE with schemes of one side only in the build, and a tap on
 //!   either shows a banner with the FAQ entry that says why ("ONLY ONE
-//!   THEME", D01; "NO DAY THEMES" or "NO NIGHT THEMES", D02).
+//!   THEME", D01; "NO DAY THEMES" or "NO NIGHT THEMES", D02). On the
+//!   notifications': whether each buzzes in Morse code ("MORSE": on, or
+//!   off for the plain short buzz; see [`crate::morse`]).
 //! - On the button grid, taps and holds are the grid's (see [`buttons`]
 //!   for how they become presses). While a press waits to see whether
 //!   more follows, its buttons stay lit; once sent, the last one shows the
@@ -436,7 +438,7 @@ pub enum Screen {
     Music,
     /// The button grid (see [`buttons`]).
     Buttons,
-    /// One of the two settings screens.
+    /// One of the settings screens.
     Settings(Page),
     /// A nearby room sensor's readings (an Aranet4's, or a BTHome
     /// thermometer's).
@@ -457,8 +459,9 @@ pub enum Screen {
 }
 
 /// The most screens in a line: the notifications', or the one on the
-/// right (the alarms, the phone's, the two settings screens, and info).
-const LONGEST_LINE: usize = if HISTORY > 5 { HISTORY } else { 5 };
+/// right (the alarms, the phone's, the three settings screens, and
+/// info).
+const LONGEST_LINE: usize = if HISTORY > 6 { HISTORY } else { 6 };
 type Screens = heapless::Vec<Screen, LONGEST_LINE>;
 
 /// What has the screen, as [`App::render`] stacks it: for the log, which
@@ -769,6 +772,9 @@ pub struct App {
     /// The notifications that buzzed their Morse code lately: the same
     /// again soon after only ticks (see [`App::buzz_notification`]).
     recent_buzzes: morse::Recent,
+    /// The settings' MORSE, as stored (`main` saves it when it changes):
+    /// whether a notification buzzes its code, or the plain buzz.
+    pub morse: morse::Setting,
     /// Until when the last notification's Morse code plays: a repeat
     /// before then would cut it short.
     morse_until: Instant,
@@ -994,6 +1000,7 @@ impl App {
             connected: false,
             notifications: Notifications::default(),
             recent_buzzes: morse::Recent::new(),
+            morse: morse::Setting::default(),
             morse_until: Instant::MIN,
             banner: None,
             brief_wake: false,
@@ -1489,9 +1496,12 @@ impl App {
                 // music, and the air, which come and go (so the way to
                 // them would change); after the phone's alarms, so the two
                 // kinds of alarm stay together. The settings first, as
-                // they're what's used: the look's, then the grid's.
+                // they're what's used: the look's, then the grid's, then
+                // the notifications' (the newest, so the two before it
+                // are where they were).
                 add(Screen::Settings(Page::Look));
                 add(Screen::Settings(Page::Grid));
+                add(Screen::Settings(Page::Notifications));
                 add(Screen::Info);
             }
             Side::Above => {
@@ -3322,6 +3332,9 @@ impl App {
     /// (neither has a letter or digit of ASCII's), the plain buzz that
     /// every notification once had.
     ///
+    /// With the settings' MORSE off, that plain buzz is all there is,
+    /// for every notification (see [`morse::Setting`]).
+    ///
     /// A newer buzz replaces whatever plays (see [`motor`]), so a repeat
     /// that comes while a code still plays (messages often come in
     /// twos and threes) has no tick: it would cut the code short, its
@@ -3338,6 +3351,14 @@ impl App {
         let Some(newest) = self.notifications.list.first() else {
             return;
         };
+        // Before anything is remembered of it: a notification that
+        // played no code isn't one for a later tick to repeat, should
+        // MORSE be turned on within the window.
+        if self.morse == morse::Setting::Off {
+            defmt::info!("notify: plain, morse off");
+            motor::buzz(Pattern::NOTIFY);
+            return;
+        }
         let key = morse::Key::of(newest.app.chars(), newest.who.chars());
         // Seconds since boot wrap after 136 years, as `Recent` allows.
         let repeat = self.recent_buzzes.repeats(key, now.as_secs() as u32);
@@ -4073,6 +4094,8 @@ pub enum Page {
     Look,
     /// The button grid's: BUTTONS, GRID, BTHOME KEY.
     Grid,
+    /// The notifications': MORSE.
+    Notifications,
 }
 
 impl Page {
@@ -4081,6 +4104,7 @@ impl Page {
             Page::Look => "LOOK",
             // Not "BUTTONS", which would only repeat its first row's label.
             Page::Grid => "BUTTON GRID",
+            Page::Notifications => "NOTIFICATIONS",
         }
     }
 
@@ -4094,6 +4118,7 @@ impl Page {
             Page::Look => &LOOK,
             Page::Grid if buttons.bthome() => &GRID,
             Page::Grid => &GRID[..2],
+            Page::Notifications => &[Setting::Morse],
         }
     }
 }
@@ -4108,6 +4133,7 @@ enum Setting {
     /// GRID: the grid's layout.
     Layout,
     BtHomeKey,
+    Morse,
 }
 
 /// Which side of the day's schemes the theme shows (the settings' FORCE): as
@@ -4170,6 +4196,7 @@ impl App {
             Setting::Buttons => ("BUTTONS", self.buttons.name()),
             Setting::Layout => ("GRID", self.grid_layout.name()),
             Setting::BtHomeKey => ("BTHOME KEY", "SHOW"),
+            Setting::Morse => ("MORSE", self.morse.name()),
         };
         let kind = match setting {
             // Not a value, but somewhere to go.
@@ -4225,6 +4252,7 @@ impl App {
             Setting::Buttons => self.buttons = self.buttons.next(),
             Setting::Layout => self.grid_layout = self.grid_layout.next(),
             Setting::BtHomeKey => self.go_to(Screen::HaQr, Sweep::RightToLeft),
+            Setting::Morse => self.morse = self.morse.next(),
         }
     }
 }

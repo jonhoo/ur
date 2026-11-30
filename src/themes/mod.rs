@@ -352,10 +352,11 @@ pub struct Grid<'a> {
     pub dim: bool,
 }
 
-/// A settings screen's: the look's (THEME, FORCE, LIGHT) or the button
+/// A settings screen's: the look's (THEME, FORCE, LIGHT), the button
 /// grid's (BUTTONS, GRID, and BTHOME KEY while its presses go over
-/// BTHome). Every row is in words already, so a theme draws both screens,
-/// and any the UI adds, the same way: it only lays out and styles rows.
+/// BTHome), or the notifications' (MORSE). Every row is in words already,
+/// so a theme draws them all, and any the UI adds, the same way: it only
+/// lays out and styles rows.
 /// Each setting has a fixed place on its screen, so none moves under a
 /// finger tapping it round; BTHOME KEY, the one that comes and goes, is
 /// last.
