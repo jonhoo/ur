@@ -725,6 +725,243 @@ fn done_leaves_a_switch_the_wearer_set() {
     );
 }
 
+// ==============================================================================
+// Something resting on the screen
+// ==============================================================================
+//
+// Bedding switched an alarm on, on the sealed watch, two nights running
+// (0.12.2's field log): each time after something had lain still on the
+// lit screen for seconds. These replay both, touch for touch, as the log
+// has them (where each started, in canvas pixels, for how long, and how
+// long after the one before), and the holds a wearer means, which must
+// still work. See `touch_lock`.
+
+/// Runs `script` on a watch with ALARM 2 set to 15:25, off, as the
+/// sealed watch's was, and its screen gone dark; returns the log.
+fn in_bed(name: &str, script: &str) -> String {
+    let dir = out(name);
+    let path = dir.join("script.txt");
+    std::fs::create_dir_all(&dir).expect("the target dir is writable");
+    std::fs::write(
+        &path,
+        format!("alarm 2 15:25 off\nwait 11s\nexpect not screen-on\n{script}"),
+    )
+    .expect("the target dir is writable");
+    let (ok, log) = run(
+        path.to_str().expect("UTF-8"),
+        &["--out", dir.to_str().expect("UTF-8")],
+    );
+    assert!(ok, "{log}");
+    log
+}
+
+/// 11-29, 00:32:29–00:32:47. A tap woke the screen; two long presses on
+/// the clock face; a slow swipe left, to the alarms; a hold of 5767 ms on
+/// their title; then one of 1389 ms on ALARM 2's row, whose quick switch
+/// armed it for 15:25.
+///
+/// Now the 5767 ms hold locks touch 3 s in, and the press after it does
+/// nothing: the alarm stays off, and the screen dark, until the button.
+#[test]
+fn the_first_nights_touches_leave_the_alarm_off() {
+    let log = in_bed(
+        "bed-quick-switch",
+        "tap 46,49 961\nexpect screen-on\n\
+         wait 361ms\npress 44,44\nwait 1068ms\nlift\n\
+         wait 489ms\npress 46,42\nwait 777ms\nlift\n\
+         # The swipe, 1233 ms of it: a touch that moves is no hold.\n\
+         wait 594ms\npress 57,30\nwait 100ms\npress 50,30\nwait 500ms\n\
+         press 37,29\nwait 633ms\nlift\n\
+         wait 4513ms\npress 45,4\nwait 5767ms\nlift\n\
+         expect not screen-on\n\
+         wait 1029ms\npress 43,32\nwait 1389ms\nlift\n\
+         expect not screen-on\nexpect not buzzed\nsettings\n\
+         # Nor does a tap wake it: only the button, to the clock face.\n\
+         wait 2s\ntap 40,40\nexpect not screen-on\n\
+         button\nexpect screen-on\nexpect clock\n\
+         # And touch works again.\n\
+         left\nwait 1s\npress 43,32\nwait 800ms\nlift\nsettings\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "touch: locked: held still 3000 ms",
+            "touch: unlocked by the button",
+            "alarm: At(1) switched, on: true",
+        ],
+        "{log}"
+    );
+    assert_eq!(
+        stored_alarms(&log),
+        ["07:00 off, 15:25 off", "07:00 off, 15:25 on"],
+        "{log}"
+    );
+    // It got as far as the alarms, and the lockout put the screen out
+    // there: 3 s into the hold, not at its lift.
+    let said: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.find("ui: ").map(|at| &line[at..]))
+        .collect();
+    assert_eq!(
+        said[..5],
+        [
+            "ui: Clock by State",
+            "ui: Off by Tick after 10 s",
+            "ui: Clock by Tap",
+            "ui: Alarms by SwipeLeft",
+            "ui: Off by Timer after 12 s",
+        ],
+        "{log}"
+    );
+}
+
+/// 11-30, 00:23:57–00:24:28. A tap woke the screen; a swipe left, to the
+/// alarms; a tap opened ALARM 2's editor; a short swipe up stepped its
+/// time, 15:25 to 15:30; a hold of 4678 ms; then a tap on DONE, which
+/// armed it; and a hold of 18.9 s.
+///
+/// Now the 4678 ms hold locks touch 3 s in, closing the editor as the
+/// screen goes off, with the alarm as it was: off (its time did change,
+/// before the hold). DONE's tap does nothing.
+#[test]
+fn the_second_nights_touches_leave_the_alarm_off() {
+    let log = in_bed(
+        "bed-done",
+        "tap 39,48 145\nexpect screen-on\n\
+         wait 137ms\ntap 30,23 183\n\
+         wait 819ms\npress 79,65\nwait 100ms\npress 60,60\nwait 220ms\n\
+         press 48,57\nlift\n\
+         wait 69ms\npress 32,49\nwait 100ms\npress 24,58\nwait 229ms\n\
+         press 17,66\nlift\n\
+         wait 70ms\ntap 50,42 330\n\
+         wait 2472ms\ntap 51,52 96\n\
+         wait 60ms\npress 55,16\nwait 100ms\npress 55,8\nwait 263ms\nlift\n\
+         wait 85ms\ntap 39,30 47\n\
+         wait 935ms\ntap 43,24 96\n\
+         settings\n\
+         wait 274ms\npress 43,32\nwait 4678ms\nlift\n\
+         expect not screen-on\n\
+         wait 361ms\ntap 59,74 18\n\
+         wait 45ms\ntap 38,2 62\n\
+         wait 89ms\npress 13,9\nwait 18900ms\nlift\n\
+         expect not screen-on\nsettings\n\
+         button\nexpect screen-on\nexpect clock\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "touch: locked: held still 3000 ms",
+            "alarm: At(1) set to 15:30, on: false",
+            "touch: unlocked by the button",
+        ],
+        "{log}"
+    );
+    assert_eq!(
+        stored_alarms(&log),
+        ["07:00 off, 15:30 off", "07:00 off, 15:30 off"],
+        "{log}"
+    );
+    assert!(log.contains("ui: Editor by Tap"), "{log}");
+}
+
+/// The quick switch a wearer means: a press of 0.8 s on an alarm's row
+/// switches it, at its long press, with its buzz, as ever; and one held
+/// on for 2.9 s (nobody's, but short of the 3) does the same, and locks
+/// nothing.
+#[test]
+fn a_deliberate_long_press_still_switches_an_alarm() {
+    let log = in_bed(
+        "bed-deliberate",
+        "button\nleft\nwait 1s\n\
+         press 43,32\nwait 700ms\nexpect buzzed\nsettings\nwait 100ms\nlift\n\
+         wait 1s\npress 43,32\nwait 2900ms\nlift\nsettings\n\
+         expect screen-on\nwait 1s\ntap 20,40\nwait 1s\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "alarm: At(1) switched, on: true",
+            "alarm: At(1) switched, on: false"
+        ],
+        "{log}"
+    );
+    assert_eq!(
+        stored_alarms(&log),
+        ["07:00 off, 15:25 on", "07:00 off, 15:25 off"],
+        "{log}"
+    );
+    // Touch still works: the tap opened ALARM 1's editor.
+    assert!(log.contains("ui: Editor by Tap"), "{log}");
+}
+
+/// A finger dragging the editor's time isn't a hold, however long it
+/// rests on the way: it moved before it could be a long press. Ten
+/// seconds under the wheel lock nothing, and the time is where the
+/// finger left it.
+#[test]
+fn a_long_drag_in_the_editor_is_not_locked_out() {
+    let (_, log) = in_the_editor(
+        "editor-drag-rests",
+        "press 60,50\nwait 100ms\npress 60,39\nwait 5s\npress 60,25\nwait 5s\n\
+         lift\nexpect screen-on\nsettings\n\
+         # And touch still works: DONE.\n\
+         wait 1s\ntap 60,70\nwait 1s\nsettings\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "alarm: At(0) switched on by DONE",
+            "alarm: At(0) set to 7:06, on: true"
+        ],
+        "{log}"
+    );
+    assert_eq!(
+        stored_alarms(&log),
+        ["07:06 off, 07:30 off", "07:06 on, 07:30 off"],
+        "{log}"
+    );
+}
+
+/// A button grid's hold lasts as long as the wearer holds it (it dims a
+/// light until they let go): six seconds of one lock nothing, and its
+/// release goes at the lift.
+#[test]
+fn a_grid_hold_is_not_locked_out() {
+    let log = in_bed(
+        "bed-grid-hold",
+        "buttons bthome\nbutton\nup\nwait 1s\n\
+         press 40,20\nwait 6s\nexpect screen-on\nlift\nwait 1s\n",
+    );
+    assert_eq!(alarm_log(&log), [""; 0], "{log}");
+    assert!(log.contains("release"), "{log}");
+}
+
+/// A lockout doesn't take a ringing alarm's touch: one that rings while
+/// touch is locked is still snoozed by a tap, as the watch is asking for
+/// one (the button would stop it for good). The lockout stays: once the
+/// alarm is dealt with, taps wake nothing until the button.
+#[test]
+fn a_ringing_alarm_is_snoozed_through_a_lockout() {
+    let log = in_bed(
+        "bed-snooze",
+        "time 2026-11-30 06:50\nalarm 1 07:00 on\n\
+         button\nleft\nwait 1s\npress 45,4\nwait 5s\nlift\n\
+         expect not screen-on\n\
+         until 07:00\nwait 2s\nexpect buzzing\n\
+         tap 40,40\nexpect not buzzing\n\
+         wait 20s\nexpect not screen-on\ntap 40,40\nexpect not screen-on\n\
+         button\nexpect screen-on\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            "touch: locked: held still 3000 ms",
+            "touch: unlocked by the button",
+        ],
+        "{log}"
+    );
+}
+
 #[test]
 fn a_deliberate_tap_wakes_the_screen_at_once() {
     let dir = out("tap-wake");

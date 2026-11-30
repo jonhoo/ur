@@ -225,6 +225,12 @@ bar on an edge means there's more that way.
   presses within 2 seconds) ends a quiet night.
 - **Long-press** (the watch buzzes once it's taken, at 0.6 s) switches
   an alarm or timer on or off, and on Info, offers storage mode.
+- **Something resting on the lit screen** (bedding, a sleeve) locks
+  touch: once a touch has been held still for 3 seconds, the screen
+  goes off, and no touch wakes it or does anything until you press the
+  button (FAQ [D03](#d03-the-screen-went-dark-and-taps-dont-wake-it)).
+  A finger that slides first (dragging an alarm's time) and a hold on
+  the button grid can stay as long as they like.
 - **Media:** double-tap quickly to play or pause, and tap, then tap and
   hold (until the buzz, 0.6 s), for the next track, the second touch
   within 0.3 s of the first tap's lift; a slower second tap wakes a
@@ -538,6 +544,16 @@ how such a theme is: for schemes of both sides, install a release's
 with both (a release's notes say which have one side only; see
 [Installing](#installing)), or build one with themes of both sides (see
 [CONTRIBUTING.md](CONTRIBUTING.md#themes)).
+
+### D03: The screen went dark, and taps don't wake it
+
+Something lay still on the lit screen for 3 seconds (a duvet, a sleeve,
+a finger that forgot itself), and the watch took it for something that
+isn't you: what such a touch does next is anyone's guess (one switched
+an alarm on, two nights running). So it turned the screen off and
+stopped listening to touches, until you press the button; that wakes
+the screen as usual, and touch works again. A call's ANSWER and
+DECLINE, and a ringing alarm's snooze, work throughout.
 
 ### N01: Notifications don't buzz, and the screen stays dim
 

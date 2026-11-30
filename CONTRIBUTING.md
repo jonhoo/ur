@@ -22,7 +22,8 @@ needs nothing special; LFS stores it.
   `glance`, `heart_schedule`, `brightness`, `temperature`, `battery`,
   `game` (the hidden puzzle's rules),
   `snapshot`, `nav`, `day`, `route`, `arrival`, `calendar` (`clock`'s dates), `decimal`, `gesture`,
-  `wake`, `gb`, `phone`, `gb_buckets` and `sleep_hold` (the activity as
+  `wake`, `touch_lock` (telling bedding from a finger), `gb`, `phone`,
+  `gb_buckets` and `sleep_hold` (the activity as
   Gadgetbridge fetches it), `live`, `link`, `buttons`, `qr`, `font`,
   `mcuboot`, `backoff` (retrying sensor setup), `morse` (a
   notification's buzz), `step_counter` (which
@@ -922,11 +923,23 @@ media: PlayPause on the music screen
   `media: CMD sent`, the last after `media: CMD with the screen off`),
   `buttons: CODE GESTURE` (the grid), `alarm: ROW switched, on: BOOL`
   (an alarm switched, or a timer started or stopped, from its row or
-  its editor), `alarm: stopped` and `alarm: snoozed` (one ringing, by
+  its editor), `alarm: ROW switched on by DONE` (the editor's DONE,
+  which switches an alarm on unless its switch was tapped there),
+  `alarm: ROW set to H:MM, on: BOOL` (what the editor left as it
+  closed, changed or not; a timer's duration), `alarm: stopped` and
+  `alarm: snoozed` (one ringing, by
   the button and by a tap), `call: Accept`, `Reject` or `Ignore`,
   `find: found`, `2^: opened`, and the settings: `theme: ID, for the
   day: BOOL` (a scheme's ID, `palette::id` of its name), `force:`,
   `brightness:`, `buttons:` and `grid:`.
+- **`touch: locked: held still N ms`**: a long press on the lit screen
+  was held on for 3 s (`touch_lock`), so the screen went off (the `ui:
+  Off by Timer` line after it) and every touch is ignored (their
+  `touch:` and `input:` lines still come, but nothing follows them)
+  until **`touch: unlocked by the button`**. How often it locks by
+  day, and whether a `ui:` line shows the
+  wearer pressing the button right after, says whether 3 s is too
+  short.
 
 A banner over a screen that's already on isn't a change of screen: its
 `input: Phone(Notification)` line is all there is. Nothing a

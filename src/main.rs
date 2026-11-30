@@ -144,6 +144,7 @@ mod system_off;
 mod temperature;
 mod themes;
 mod touch;
+mod touch_lock;
 mod ui;
 mod ui_loop;
 mod unpaired;

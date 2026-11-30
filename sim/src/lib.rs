@@ -195,6 +195,8 @@ mod every_theme {
         }
     }
 }
+#[path = "../../src/touch_lock.rs"]
+mod touch_lock;
 #[path = "../../src/ui.rs"]
 #[allow(dead_code)]
 mod ui;

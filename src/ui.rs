@@ -145,6 +145,13 @@
 //!   Assistant's key): turn the screen off. A long press held on (a
 //!   grid hold dimming a light) is input until its finger lifts, up to
 //!   [`crate::gesture::HOLD_LIMIT`]; not one that woke the screen.
+//! - A long press held still on the lit screen for 3 s
+//!   ([`touch_lock::STILL_HOLD_MS`]), that nothing lasts for: something
+//!   lying on the screen (bedding, a sleeve) rather than a finger. Turn
+//!   the screen off, and ignore every touch, with it off or on, until the
+//!   button is pressed (see [`crate::touch_lock`], and
+//!   [`App::lock_at`]). A call or a ringing alarm still takes its
+//!   touches.
 //! - Turning the wrist to look (see [`crate::glance`]) while the screen is
 //!   off: a glance, just the time in white on black at a low backlight, for
 //!   [`GLANCE_TIME`]; while a timer runs, the time a size smaller, with
@@ -305,6 +312,7 @@ use crate::themes::{
     self, CallButton, EditorButton, EditorField, Handles, MediaAction, RowKind, SettingRow, Theme,
 };
 use crate::touch::Gesture;
+use crate::touch_lock;
 use crate::wake::{self, Action};
 
 /// How long the screen stays on after the last input (see
@@ -339,6 +347,13 @@ const CENTRE_AFTER_TOUCH_WAKE: Duration =
 /// screen on, bright, which says so); left alone, the screen goes off by
 /// itself.
 const DOUBLE_PRESS: Duration = Duration::from_secs(2);
+/// How long after a long press on the lit screen was reported, still
+/// held on, touch locks (see [`App::lock_at`]).
+const LOCK_AFTER_LONG_PRESS: Duration =
+    Duration::from_millis(touch_lock::AFTER_LONG_PRESS_MS as u64);
+// `touch_lock` has the long press's time written out (it has no
+// dependencies): the two must agree, or a hold would lock early or late.
+const _: () = assert!(crate::gesture::LONG_PRESS.as_millis() == touch_lock::LONG_PRESS_MS as u64);
 /// How long a notification banner shows.
 const BANNER_TIME: Duration = Duration::from_secs(4);
 /// How long after a notification that had the screen to itself went dark
@@ -898,6 +913,9 @@ pub struct App {
     /// touch that woke the screen (from off, or a glance): in the quiet
     /// night that's as likely bedding as a finger.
     holding: bool,
+    /// Whether touch is locked, something having rested on the lit
+    /// screen, until the button is pressed (see [`crate::touch_lock`]).
+    touch_lock: touch_lock::Lockout,
     /// The full charge's screen: waiting to show, or showing (see
     /// [`App::on_charged`]).
     charged: Charged,
@@ -1001,6 +1019,7 @@ impl App {
             sent: None,
             ha_presses: heapless::Vec::new(),
             holding: false,
+            touch_lock: touch_lock::Lockout::new(),
             charged: Charged::None,
             on_charger: false,
             charge_screen: false,
@@ -1763,6 +1782,30 @@ impl App {
     }
 
     fn input(&mut self, event: InputEvent, now: Instant) {
+        // Touch locked, by something resting on the lit screen (see
+        // `lock_touch`): no touch does anything, whatever it is (a tap
+        // that would wake the screen, the rest of the hold that locked
+        // it and its release, a drag), until the button is pressed. The
+        // press then goes on to do what a press does: from the dark
+        // screen a lockout leaves, wake it. Bar while a call or a ringing
+        // alarm has the screen, whose touches go through, the lockout
+        // staying for after (see `touch_lock`).
+        let input = match event {
+            InputEvent::Button => Some(touch_lock::Input::Button),
+            InputEvent::Touch(_) => Some(touch_lock::Input::Touch {
+                asked: self.call.is_some() || self.ringing.is_some(),
+            }),
+            _ => None,
+        };
+        match input.map(|input| self.touch_lock.input(input)) {
+            Some(touch_lock::Verdict::Ignored) => return,
+            Some(touch_lock::Verdict::Unlocked) => {
+                defmt::info!("touch: unlocked by the button");
+                #[cfg(not(target_os = "none"))]
+                crate::ui_loop::sim_log("touch: unlocked by the button".into());
+            }
+            Some(touch_lock::Verdict::Pass) | None => {}
+        }
         let event = match event {
             InputEvent::Phone(event) => return self.on_phone(event, now),
             // Only while the screen is off; it's not a user input as such
@@ -2394,12 +2437,19 @@ impl App {
     /// Or, on a glance, a deliberate tap's wake, once no second touch can
     /// follow it (see [`App::held_wake`]): not while a finger is down,
     /// which may be that second touch, and whose event decides.
+    ///
+    /// Or, while a finger is down, when a long press held on locks touch
+    /// (see [`App::lock_at`]).
     pub fn deadline(&self, finger_down: bool) -> Option<Instant> {
         let shown = self.sent.map(|(_, until, _)| until);
         if finger_down {
             let on_grid = self.awake && self.screen == Screen::Buttons;
             let long = self.grid.long_at().filter(|_| on_grid);
-            return long.into_iter().chain(shown).min();
+            // Or a hold that's lasted like nothing a finger does (see
+            // `lock_at`): no longer due once `on_timer` has locked touch
+            // for it, as that ends the hold.
+            let lock = self.lock_at(finger_down);
+            return long.into_iter().chain(shown).chain(lock).min();
         }
         let held_wake = self.held_wake();
         self.grid
@@ -2420,6 +2470,7 @@ impl App {
             self.sent = None;
         }
         self.wake_held(now, finger_down);
+        self.lock_touch(now, finger_down);
         // Gone from the grid (the screen off, say) without going through
         // `go_to`: nothing waits.
         if !(self.awake && self.screen == Screen::Buttons) {
@@ -2429,6 +2480,65 @@ impl App {
         if let Some(press) = self.grid.expire(now, finger_down) {
             self.send_press(press, now);
         }
+    }
+
+    /// When the long press now held on the lit screen has lasted like
+    /// nothing a finger does, and locks touch (see [`crate::touch_lock`],
+    /// and [`App::lock_touch`]): [`touch_lock::STILL_HOLD_MS`] from its
+    /// start, if it's still held then (`finger_down`), and nothing is
+    /// using it.
+    ///
+    /// Counted from `last_input`, which the long press set as the UI
+    /// heard of it, [`crate::gesture::LONG_PRESS`] in: as the screen's
+    /// timeout counts a hold (see [`App::screen_timeout`]), and with no
+    /// time of its own to keep in RAM. Nothing else is input while a
+    /// hold lasts, bar the button (which most often puts the screen out,
+    /// and the hold with it; from another screen it goes to the clock
+    /// face, and the hold then has as long again). A call, a ringing
+    /// alarm, "find my watch", pairing or an update isn't locked under:
+    /// the screen is theirs, and mustn't go out.
+    ///
+    /// Only a long press: a touch that moved first (a swipe, a finger
+    /// dragging the editor's time) never is one, however long it then
+    /// rests. And only one begun on the lit screen (`holding`): not one
+    /// that woke it, nor one on a glance or in the dark, where a folded
+    /// arm rests many times a day and does nothing.
+    fn lock_at(&self, finger_down: bool) -> Option<Instant> {
+        let hold = touch_lock::Hold {
+            lit: self.holding && self.awake,
+            finger_down,
+            in_use: self.grid.held().is_some() || self.ringing_any() || self.takeover,
+        };
+        hold.rests()
+            .then(|| self.last_input + LOCK_AFTER_LONG_PRESS)
+    }
+
+    /// Locks touch, if the long press held on has lasted long enough (see
+    /// [`App::lock_at`]): the screen goes off, and stays deaf to touch
+    /// until the button is pressed (see `input`). The rest of the hold
+    /// is ignored with every other touch; so is its release.
+    fn lock_touch(&mut self, now: Instant, finger_down: bool) {
+        if self.lock_at(finger_down).is_none() {
+            return;
+        }
+        let since = now
+            .checked_duration_since(self.last_input)
+            .unwrap_or_default();
+        let since_ms = u32::try_from(since.as_millis()).unwrap_or(u32::MAX);
+        if !touch_lock::due(since_ms) {
+            return;
+        }
+        if self.touch_lock.lock() {
+            let held_ms = since_ms.saturating_add(touch_lock::LONG_PRESS_MS);
+            defmt::info!("touch: locked: held still {=u32} ms", held_ms);
+            #[cfg(not(target_os = "none"))]
+            crate::ui_loop::sim_log(format!("touch: locked: held still {held_ms} ms"));
+        }
+        self.holding = false;
+        // No tap from before is the first of a pair after.
+        self.last_tap = None;
+        self.woke_tap = false;
+        self.screen_off();
     }
 
     /// When a deliberate tap on a glance, whose wake waits to see whether
@@ -3297,6 +3407,10 @@ impl App {
             self.holding = false;
             self.last_input = now;
         }
+        // A hold that's lasted like nothing a finger does: normally the
+        // timer's (see `deadline`), but the tick's too, should it come
+        // first, or the timer late.
+        self.lock_touch(now, finger_down);
         self.media_hint = match self.media_hint {
             Some((action, ticks)) if ticks > 1 => Some((action, ticks - 1)),
             _ => None,
