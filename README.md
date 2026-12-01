@@ -64,13 +64,13 @@ on top:
   time left (each one's, soonest first), under the time. While Google
   Maps, OsmAnd, or CoMaps navigates, so does the next turn, with two taps
   as it comes within 50 m.
-- **Notifications you can feel:** each buzzes the Morse code of two
-  letters, the app's first and the sender's (Signal from Alice is `S A`:
-  `... .-`), at a learner's pace, after a faint tick to say it's
-  coming: a little over two seconds for that one, about three for most.
-  More from the same sender within 5 minutes is only the faint tick. A
-  setting turns the code off, for one plain short buzz
-  each.
+- **Notifications you can feel:** if you turn it on, each buzzes the
+  Morse code of two letters, the app's first and the sender's (Signal
+  from Alice is `S A`: `... .-`), after a faint tick to say it's coming:
+  at a pace to learn the code at (a little over two seconds for that
+  one), or a brisk one for when you know your letters (a little over
+  one). More from the same sender within 5 minutes is only the faint
+  tick. Until you do, each has one plain short buzz.
 - **Media gestures:** double-tap to play or pause, and tap, then tap and
   hold, to skip, whether the screen is off, on a glance, or on the clock
   face. A buzz says it took.
@@ -196,26 +196,35 @@ If you turn your wrist to look within 20 seconds of that screen going
 dark again, without having touched the watch, it shows once more, rather
 than the time, without the buzz.
 
-The buzz is Morse code: the first letter or digit (A to Z, 0 to 9) of
-the app's name, a pause, then that of who it's from (an accented letter
-plays as its plain one: `Å` as `A`). First comes a faint tick, then
-half a second's pause, so you know to pay attention to what follows. A
-dot is a 100 ms buzz and a dash a 300 ms one, 100 ms apart, with 700 ms
-between the two letters: Morse's own proportions at 12 words a minute, a
-pace that someone new to the code can follow by touch, with extra room
-between the letters. So `S A` takes 2.2 s from its tick, two letters
-about 2.8 s (3.8 s at most), and the longest there is (`0 0`) 5 s. With
-no sender, or none with
-such a letter (a name in Cyrillic, say), the app's letter plays alone;
-with none in the app's name, the sender's does; with neither, it's one
-short buzz, with no tick before it. The same app and sender again
-within 5 minutes of that is the faint tick alone, with no code after
-it, so a conversation spells itself out once, then at
-most every 5 minutes. Messages the watch never buzzed for (in a quiet
-night, or during a call) don't count as the first. To do without the
-code, turn **MORSE** off on the settings' **NOTIFICATIONS**: every
-notification then has the one short buzz, every time, with no tick for
-a repeat.
+The buzz is one short buzz, until you turn **MORSE** on, on the
+settings' **NOTIFICATIONS**. Then it's Morse code: the first letter or
+digit (A to Z, 0 to 9) of the app's name, a pause, then that of who it's
+from (an accented letter plays as its plain one: `Å` as `A`). First
+comes a faint tick, then half a second's pause, so you know to pay
+attention to what follows. **MORSE** has two levels, for how fast the
+code plays:
+
+- **LEARN:** a dot is a 100 ms buzz and a dash a 300 ms one, 100 ms
+  apart, with 700 ms between the two letters: Morse's own proportions at
+  12 words a minute, a pace that someone new to the code can follow by
+  touch, with extra room between the letters. `S A` takes 2.2 s from
+  its tick, two letters about 2.8 s (3.8 s at most), and the longest
+  there is (`0 0`) 5 s.
+- **TRAINED:** a dot is a 40 ms tap and a dash a 120 ms buzz, 60 ms
+  apart, with 260 ms between the two letters: about 30 words a minute,
+  for when you know the letters of your apps and contacts by feel. `S A`
+  takes 1.25 s from its tick, two letters about 1.5 s (2 s at most), and
+  `0 0` 2.5 s.
+
+With no sender, or none with such a letter (a name in Cyrillic, say),
+the app's letter plays alone; with none in the app's name, the sender's
+does; with neither, it's one short buzz, with no tick before it. The
+same app and sender again within 5 minutes of that is the faint tick
+alone, with no code after it, so a conversation spells itself out once,
+then at most every 5 minutes. Messages the watch never buzzed for (in a
+quiet night, or during a call) don't count as the first. With **MORSE**
+**OFF**, as it is until you change it, every notification has the one
+short buzz, every time, with no tick for a repeat.
 
 **Screens:** swipe right for Today (steps and heart rate by the hour),
 then Last night; left for Alarms, the alarms set in Gadgetbridge,
@@ -273,8 +282,10 @@ change, nor FORCE with schemes of one side only: a tap says why (FAQ
 or two layers), and **BTHOME KEY** (while presses go over BTHome) for
 the key Home Assistant asks for (see
 [Home Assistant](docs/buttons.md#home-assistant)). On
-**NOTIFICATIONS**, the last, tap **MORSE** to turn the Morse code of
-a notification's buzz off, for one plain short buzz each, or on again.
+**NOTIFICATIONS**, the last, tap **MORSE** for whether a notification
+buzzes in Morse code, and how fast: **OFF** (one plain short buzz each,
+as it is at first), **LEARN** (the code at a beginner's pace), or
+**TRAINED** (at a brisk one).
 To set an alarm or
 timer, tap it, then drag the hours or the minutes up or down: the time
 follows your finger. **DONE** switches the alarm on, unless you
