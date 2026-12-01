@@ -313,9 +313,9 @@ const TAP_MORSE: &str =
 const TWO_FROM_ALICE: &str = "notify Signal Alice\nwait 20s\nnotify Signal Alice\nwait 20s\n";
 
 /// What two from Alice buzz at each level: `S A` after its cue at the
-/// level's pace (2.23 s to learn at, 1.25 s trained), then a tick.
-const LEARN: [&str; 2] = ["morse, 2 symbols, 2230 ms", "tick"];
-const TRAINED: [&str; 2] = ["morse, 2 symbols, 1250 ms", "tick"];
+/// level's pace (2.29 s to learn at, 1.61 s trained), then a tick.
+const LEARN: [&str; 2] = ["morse, 2 symbols, 2290 ms", "tick"];
+const TRAINED: [&str; 2] = ["morse, 2 symbols, 1610 ms", "tick"];
 const OFF: [&str; 2] = ["notify", "notify"];
 
 /// The log in parts, split at each of the script's `echo`es of `marks`

@@ -258,11 +258,11 @@ mod tests {
                 "{name}"
             );
         }
-        // As the README and the changelog say: 2.2 s to learn at, of
-        // which the code is 1.7 s, and 1.25 s for the trained.
-        assert_eq!(initials.steps(&Pace::LEARN).total_ms(), 2_230);
-        assert_eq!(initials.steps(&Pace::LEARN).total_ms() - CUE_MS, 1_700);
-        assert_eq!(initials.steps(&Pace::TRAINED).total_ms(), 1_250);
+        // As the README and the changelog say: 2.3 s to learn at, of
+        // which the code is under 1.8 s, and 1.6 s for the trained.
+        assert_eq!(initials.steps(&Pace::LEARN).total_ms(), 2_290);
+        assert_eq!(initials.steps(&Pace::LEARN).total_ms() - CUE_MS, 1_760);
+        assert_eq!(initials.steps(&Pace::TRAINED).total_ms(), 1_610);
     }
 
     /// Every code, of one symbol or two, at either pace, starts with
@@ -296,29 +296,32 @@ mod tests {
         }
     }
 
+    /// How much longer than Morse's one dot each pace's pause between
+    /// marks is, in ms: what the motor's coast takes of it.
+    const COAST_MS: u16 = 20;
+
     /// The pace to learn at is Morse's proportions at 12 words a minute
-    /// (a 100 ms dot), with the pause between the symbols stretched to
+    /// (a 100 ms dot), with the motor's coast added to the pause
+    /// between marks, and the pause between the symbols stretched to
     /// seven dots: what `morse`'s notes on the research come to.
     #[test]
     fn the_pace_to_learn_at_is_a_novices() {
         let pace = Pace::LEARN;
         assert_eq!(1200 / u32::from(pace.dot_ms), 12);
         assert_eq!(pace.dash_ms, 3 * pace.dot_ms);
-        assert_eq!(pace.gap_ms, pace.dot_ms);
+        assert_eq!(pace.gap_ms, pace.dot_ms + COAST_MS);
         assert_eq!(pace.symbol_gap_ms, 7 * pace.dot_ms);
     }
 
-    /// The trained pace is the one tuned on the wrist before there were
-    /// two (30 words a minute), to the millisecond: what a wearer who
-    /// learnt it then still feels.
+    /// The trained pace is the same proportions at 20 words a minute (a
+    /// 60 ms dot), the fastest that reading by touch has evidence for.
     #[test]
-    fn the_trained_pace_is_the_one_tuned_on_the_wrist() {
+    fn the_trained_pace_is_twenty_words_a_minute() {
         let pace = Pace::TRAINED;
-        assert_eq!(1200 / u32::from(pace.dot_ms), 30);
-        assert_eq!(
-            (pace.dot_ms, pace.dash_ms, pace.gap_ms, pace.symbol_gap_ms),
-            (40, 120, 60, 260)
-        );
+        assert_eq!(1200 / u32::from(pace.dot_ms), 20);
+        assert_eq!(pace.dash_ms, 3 * pace.dot_ms);
+        assert_eq!(pace.gap_ms, pace.dot_ms + COAST_MS);
+        assert_eq!(pace.symbol_gap_ms, 7 * pace.dot_ms);
     }
 
     /// Every pair of symbols, and every symbol alone, reads back as
@@ -407,16 +410,16 @@ mod tests {
         }
         let documented = [
             Documented {
-                longest: 5_030,
-                letters: (1_430, 2_830, 3_830),
-                alone: (630, 1_830),
-                everyday: [2_230, 1_830, 2_830, 3_430, 1_630],
+                longest: 5_190,
+                letters: (1_430, 2_930, 3_950),
+                alone: (630, 1_890),
+                everyday: [2_290, 1_850, 2_890, 3_530, 1_690],
             },
             Documented {
-                longest: 2_470,
-                letters: (870, 1_530, 1_950),
-                alone: (570, 1_110),
-                everyday: [1_250, 1_050, 1_490, 1_770, 1_030],
+                longest: 3_390,
+                letters: (1_070, 2_010, 2_630),
+                alone: (590, 1_370),
+                everyday: [1_610, 1_330, 1_970, 2_370, 1_250],
             },
         ];
         for ((name, pace), documented) in PACES.into_iter().zip(documented) {

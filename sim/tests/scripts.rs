@@ -2557,16 +2557,16 @@ fn a_look_just_after_a_notification_shows_it_again() {
 /// Until MORSE is set, a notification has the plain buzz. At LEARN, it
 /// buzzes a cue (a tick, and half a second's pause),
 /// then the Morse code of its app's and its sender's first letters
-/// (`S A`: 2.23 s in all, so the motor is still at it long after a tick
+/// (`S A`: 2.29 s in all, so the motor is still at it long after a tick
 /// alone would be over, and the one that came with MORSE off is no code
 /// for it to repeat); the same again soon after is the tick alone
 /// (over within a tenth of a second), though another sender with the
 /// same initial isn't, and nor is the same one five minutes on. With no
 /// sender, the app's letter alone (`E`: the cue and a dot); with nothing
 /// to spell, the plain buzz; and the longest there is (`0 0`) is over
-/// in 5.03 s. A repeat that comes while its code still plays, or in the
+/// in 5.19 s. A repeat that comes while its code still plays, or in the
 /// cue's pause before it, doesn't cut it short with a tick. At TRAINED,
-/// the same cue, then the code at the brisk pace: `S A` in 1.25 s.
+/// the same cue, then the code at the brisk pace: `S A` in 1.61 s.
 #[test]
 fn notifications_buzz_in_morse() {
     let (_, log) = passes(
@@ -2576,12 +2576,12 @@ fn notifications_buzz_in_morse() {
          notify Signal Alice\nwait 0.1s\nexpect not buzzing\nwait 20s\n\
          notify Signal Anna\nwait 20s\nnotify Signal Alice\nwait 20s\n\
          notify 11\nwait 20s\nnotify 10\nwait 20s\nnotify 10\nwait 20s\n\
-         notify 9\nwait 4.9s\nexpect buzzing\nwait 0.2s\nexpect not buzzing\n\
+         notify 9\nwait 5.1s\nexpect buzzing\nwait 0.2s\nexpect not buzzing\n\
          wait 5m\nnotify Signal Alice\nwait 0.3s\nnotify Signal Alice\nwait 1s\n\
-         notify Signal Alice\nwait 0.8s\n\
+         notify Signal Alice\nwait 0.9s\n\
          expect buzzing\nwait 0.2s\nexpect not buzzing\nnotify Signal Alice\nwait 20s\n\
          morse trained\nwait 5m\nnotify Signal Alice\nwait 0.3s\nnotify Signal Alice\n\
-         wait 0.8s\nexpect buzzing\nwait 0.2s\nexpect not buzzing\n\
+         wait 1.2s\nexpect buzzing\nwait 0.2s\nexpect not buzzing\n\
          notify Signal Alice\nwait 20s\n",
     );
     let buzzes: Vec<&str> = log
@@ -2592,17 +2592,17 @@ fn notifications_buzz_in_morse() {
         buzzes,
         [
             "notify",
-            "morse, 2 symbols, 2230 ms",
+            "morse, 2 symbols, 2290 ms",
             "tick",
-            "morse, 2 symbols, 2230 ms",
+            "morse, 2 symbols, 2290 ms",
             "tick",
             "morse, 1 symbol, 630 ms",
             "notify",
             "tick",
-            "morse, 2 symbols, 5030 ms",
-            "morse, 2 symbols, 2230 ms",
+            "morse, 2 symbols, 5190 ms",
+            "morse, 2 symbols, 2290 ms",
             "tick",
-            "morse, 2 symbols, 1250 ms",
+            "morse, 2 symbols, 1610 ms",
             "tick",
         ],
         "{log}"

@@ -38,12 +38,21 @@
 // per minute (wpm) 1200 over the dot's milliseconds.
 //
 // There are two paces, as nobody reads the code at one speed for life.
-// The first timings (now `Pace::TRAINED`) were tuned on the wrist to be
-// short, delicate and rapid, by someone who knew which letters to
-// expect. On the wrist of a wearer new to Morse (2026-12-01), they were
-// too fast to tell the pattern at all, and the code was under way
-// before it had their attention. So there's a pace to learn at
-// (`Pace::LEARN`), and a cue before the code at either (`CUE_GAP_MS`).
+// The first timings (dot 40, dash 120, gap 60, between symbols 260:
+// 30 wpm) were tuned to be short, delicate and rapid, and felt pleasant
+// in a session on a dev kit (2026-11-30). In wear, on the wrist of
+// someone new to Morse (2026-12-01), they were too fast to tell the
+// pattern at all, and the code was under way before it had their
+// attention. So there's a pace to learn at (`Pace::LEARN`), a brisker
+// one that what's been measured still supports (`Pace::TRAINED`), and
+// a cue before the code at either (`CUE_GAP_MS`).
+//
+// Both add 20 ms to the pause between marks for the motor: an eccentric
+// mass, which coasts for tens of milliseconds after it's switched off
+// and takes as long to spin up again (see `motor`), so a pause feels
+// shorter than it is. The studies' actuators had no such lag: the
+// extra is so that Morse's one-dot pause is what's felt, not what's
+// timed.
 
 /// How fast a code plays: the lengths of its marks and of the pauses
 /// between them, in ms. The cue before it is the same at any pace (see
@@ -66,8 +75,8 @@ impl Pace {
     /// A novice's pace: Morse's proportions for the marks at 12 wpm (a
     /// 100 ms dot), with the pause between the two symbols stretched.
     ///
-    /// A 40 ms dot (as [`Pace::TRAINED`]'s) is 30 wpm, and what's been
-    /// measured says that's far past a novice's reach by touch:
+    /// What's been measured says that anything much faster is past a
+    /// novice's reach by touch:
     ///
     /// - Tan, Durlach, Rabinowitz, Reed & Santos, "Reception of Morse
     ///   Code Through Motional, Vibrotactile, and Auditory Stimulation"
@@ -96,59 +105,58 @@ impl Pace {
     /// both studies; by the end of a dot the motor is at full speed, so
     /// a dash is no stronger than a dot, only longer, and the ratio is
     /// all that tells them apart. The pause between marks is Morse's
-    /// one dot. The pause between the symbols is seven dots, about
-    /// Plaisier et al.'s, where Morse's own is three: Farnsworth's idea,
-    /// time to place the first letter before the second starts.
-    ///
-    /// The motor here is harder to read than Tan's minishaker: an
-    /// eccentric mass, which takes tens of milliseconds to spin up and
-    /// to coast down (see [`crate::motor`]), so a pause feels shorter
-    /// than it is, and a short one blurs. That argues for no faster
-    /// than these, and perhaps for longer pauses.
+    /// one dot, and 20 ms for the motor's coast (see the note above).
+    /// The pause between the symbols is seven dots, about Plaisier et
+    /// al.'s, where Morse's own is three: Farnsworth's idea, time to
+    /// place the first letter before the second starts.
     ///
     /// TODO: tune on the wrist (a dev kit); none of these has been felt
-    /// yet. If the marks of a symbol run together, lengthen `gap_ms`
-    /// (150, say) before anything else.
+    /// yet. If the marks of a symbol still run together, lengthen
+    /// `gap_ms` further (150, say) before anything else.
     pub const LEARN: Self = Self {
         dot_ms: 100,
         dash_ms: 300,
-        gap_ms: 100,
+        gap_ms: 120,
         symbol_gap_ms: 700,
     };
 
-    /// A brisk pace, about 30 wpm, for a wearer who reads the code
-    /// fluently: short, delicate and rapid, since they know which
-    /// letters to expect, and a long name in dashes is otherwise
-    /// seconds of buzzing.
+    /// A brisk pace for a wearer who reads the code fluently: Morse's
+    /// proportions for the marks at 20 wpm (a 60 ms dot), with the
+    /// pause between the two symbols stretched as [`Pace::LEARN`]'s is.
     ///
-    /// Tan et al. (see [`Pace::LEARN`]) found that even experienced
-    /// operators got only half of words right by touch at around
-    /// 31 wpm, so this isn't a pace to read unfamiliar text at: it's
-    /// for the handful of letters a wearer already knows by feel, their
+    /// 20 wpm is where the evidence for touch runs out, not a round
+    /// number (the studies are cited in full at [`Pace::LEARN`]):
+    ///
+    /// - Koch's learners started at 12 wpm and worked up towards 20.
+    /// - Tan et al.'s experienced operators were checked at 95 %
+    ///   correct or better on single letters by touch only up to
+    ///   24 wpm (a 50 ms dot), the fastest tested; their word scores
+    ///   fell to half at about 31 wpm, and the best rate at which they
+    ///   took in text by touch was 19 wpm.
+    ///
+    /// So the first timings' 30 wpm (a 40 ms dot) was beyond what's
+    /// been shown even for experts, and so it proved in wear, pleasant
+    /// as it felt on the dev kit (see the note above). A 40 ms pulse
+    /// also barely gets this motor up to speed (it's not much more than
+    /// [`TICK_MS`]'s tick), where 60 ms is the buzz that
+    /// `Pattern::NOTIFY` has always had.
+    ///
+    /// The dash is Morse's three dots. The pause between marks is one
+    /// dot, and 20 ms for the motor's coast, as [`Pace::LEARN`]'s. The
+    /// pause between the symbols is seven dots, the same stretch as
+    /// [`Pace::LEARN`]'s: even a fluent reader has two letters to
+    /// place, with nothing after the second to wait for.
+    ///
+    /// Even so, this isn't a pace to read unfamiliar text at: it's for
+    /// the handful of letters a wearer already knows by feel, their
     /// apps' and contacts' initials.
     ///
-    /// These keep Morse's order but not all its ratios. Tuned on the
-    /// wrist (a dev kit, 2026-11-30): the marks as first guessed from
-    /// the alarm ramp's (see [`crate::motor`]), which found 30 ms a
-    /// faint tick, felt right; only the pause between the symbols grew.
-    ///
-    /// - The dot: the motor takes tens of milliseconds to spin up, so
-    ///   40 ms is about as short as a pulse can be and still be felt as
-    ///   more than [`TICK_MS`]'s tick.
-    /// - The dash: Morse's three dots. By then the motor is at full
-    ///   speed, so a dash is stronger as well as longer, which helps to
-    ///   tell the two apart.
-    /// - The pause between marks: longer than Morse's one dot, as the
-    ///   motor also takes a while to spin down, and marks 40 ms apart
-    ///   would run together into one long buzz.
-    /// - The pause between the symbols: over four times that (Morse's
-    ///   ratio is 3). 200 at first; on the wrist, the two letters
-    ///   wanted a little more air between them.
+    /// TODO: tune on the wrist (a dev kit); these haven't been felt.
     pub const TRAINED: Self = Self {
-        dot_ms: 40,
-        dash_ms: 120,
-        gap_ms: 60,
-        symbol_gap_ms: 260,
+        dot_ms: 60,
+        dash_ms: 180,
+        gap_ms: 80,
+        symbol_gap_ms: 420,
     };
 
     /// The longest a notification's buzz plays at this pace, in ms: the
@@ -218,17 +226,17 @@ pub const REPEAT_WINDOW_S: u32 = 5 * 60;
 pub const CUE_MS: u32 = TICK_MS as u32 + CUE_GAP_MS as u32;
 
 /// The longest a notification's buzz plays at any pace, in ms:
-/// [`Pace::LEARN`]'s `0 0`, 5.03 s with its cue. ([`Pace::TRAINED`]'s
-/// is 2.47 s.)
+/// [`Pace::LEARN`]'s `0 0`, 5.19 s with its cue. ([`Pace::TRAINED`]'s
+/// is 3.39 s.)
 ///
 /// That's rare (an app and a sender that both start with a digit). With
 /// the cue, at [`Pace::LEARN`] and at [`Pace::TRAINED`]:
 ///
-/// - `S A` takes 2.23 s, and 1.25 s; `E A` 1.83 s, and 1.05 s.
-/// - Two letters take 2.83 s at the median (from 1.43 s for `E E` to
-///   3.83 s for the likes of `J Q`), and 1.53 s (0.87 s to 1.95 s).
-/// - One letter alone takes 0.63 s (`E`) to 1.83 s (`J`), and 0.57 s
-///   to 1.11 s.
+/// - `S A` takes 2.29 s, and 1.61 s; `E A` 1.85 s, and 1.33 s.
+/// - Two letters take 2.93 s at the median (from 1.43 s for `E E` to
+///   3.95 s for the likes of `J Q`), and 2.01 s (1.07 s to 2.63 s).
+/// - One letter alone takes 0.63 s (`E`) to 1.89 s (`J`), and 0.59 s
+///   to 1.37 s.
 ///
 /// (`host-tests/morse` holds these figures to the timings.)
 pub const LONGEST_MS: u32 = {
@@ -256,7 +264,7 @@ const _: () = {
     // A check on the sums, not a budget: the pace to learn at is set
     // by what a novice can read, not by how short the buzz is. But one
     // that goes on for much longer than `0 0` does at these timings
-    // (5.03 s) is more likely a slip in one of them than a choice.
+    // (5.19 s) is more likely a slip in one of them than a choice.
     assert!(LONGEST_MS <= 5_500);
 };
 
@@ -632,8 +640,8 @@ impl Recent {
 /// Off unless turned on: a wrist that spells is something to choose,
 /// and a pace is the wearer's to pick with it. 0.12.2-rc.3, the one
 /// build released with the code, had no setting, and always played it
-/// (at what's now [`Pace::TRAINED`], with no cue): a watch updated from
-/// it goes back to the plain buzz until its wearer picks a level here.
+/// (faster than either pace here, with no cue): a watch updated from it
+/// goes back to the plain buzz until its wearer picks a level here.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Setting {
     #[default]

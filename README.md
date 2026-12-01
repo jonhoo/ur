@@ -68,8 +68,8 @@ on top:
   Morse code of two letters, the app's first and the sender's (Signal
   from Alice is `S A`: `... .-`), after a faint tick to say it's coming:
   at a pace to learn the code at (a little over two seconds for that
-  one), or a brisk one for when you know your letters (a little over
-  one). More from the same sender within 5 minutes is only the faint
+  one), or a brisker one for when you know your letters (about a second
+  and a half). More from the same sender within 5 minutes is only the faint
   tick. Until you do, each has one plain short buzz.
 - **Media gestures:** double-tap to play or pause, and tap, then tap and
   hold, to skip, whether the screen is off, on a glance, or on the clock
@@ -204,17 +204,18 @@ comes a faint tick, then half a second's pause, so you know to pay
 attention to what follows. **MORSE** has two levels, for how fast the
 code plays:
 
-- **LEARN:** a dot is a 100 ms buzz and a dash a 300 ms one, 100 ms
+- **LEARN:** a dot is a 100 ms buzz and a dash a 300 ms one, 120 ms
   apart, with 700 ms between the two letters: Morse's own proportions at
   12 words a minute, a pace that someone new to the code can follow by
-  touch, with extra room between the letters. `S A` takes 2.2 s from
-  its tick, two letters about 2.8 s (3.8 s at most), and the longest
-  there is (`0 0`) 5 s.
-- **TRAINED:** a dot is a 40 ms tap and a dash a 120 ms buzz, 60 ms
-  apart, with 260 ms between the two letters: about 30 words a minute,
-  for when you know the letters of your apps and contacts by feel. `S A`
-  takes 1.25 s from its tick, two letters about 1.5 s (2 s at most), and
-  `0 0` 2.5 s.
+  touch, with extra room between the letters. `S A` takes 2.3 s from
+  its tick, two letters about 2.9 s (4 s at most), and the longest
+  there is (`0 0`) 5.2 s.
+- **TRAINED:** a dot is a 60 ms buzz and a dash a 180 ms one, 80 ms
+  apart, with 420 ms between the two letters: the same proportions at 20
+  words a minute, about as fast as practised readers have been shown to
+  follow Morse by touch, for when you know the letters of your apps and
+  contacts by feel. `S A` takes 1.6 s from its tick, two letters about
+  2 s (2.6 s at most), and `0 0` 3.4 s.
 
 With no sender, or none with such a letter (a name in Cyrillic, say),
 the app's letter plays alone; with none in the app's name, the sender's

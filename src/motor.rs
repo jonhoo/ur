@@ -102,10 +102,11 @@ impl Pattern {
     /// TODO: since notifications play Morse code, it might be: two short
     /// pulses are close to an `I` (`..`, an app whose name starts with
     /// one, with no sender), though a code has its cue's tick half a
-    /// second before it, which these don't (and a dot is 100 ms to
-    /// learn at, or 40, to these 60). Tell on the wrist whether they're
-    /// mixed up; if so, a pattern Morse has no symbol for (six dots,
-    /// say) would be free of it.
+    /// second before it, which these don't (a trained wearer's dot is
+    /// as long as these, 60 ms, though only 80 ms apart, to these'
+    /// 120). Tell on the wrist whether they're mixed up; if so, a
+    /// pattern Morse has no symbol for (six dots, say) would be free of
+    /// it.
     pub const TURN: Self = Self::new(&[60, 120, 60], None);
     /// Incoming call: rings until stopped.
     pub const RING: Self = Self::new(&[400, 600], Some(0));
