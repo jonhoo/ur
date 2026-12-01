@@ -13,7 +13,7 @@ fn main() {
 /// module's table to: reading a buzz back into the characters it spells.
 #[cfg(test)]
 mod reference {
-    use super::morse::{DASH_MS, DOT_MS, GAP_MS, SYMBOL_GAP_MS};
+    use super::morse::{CUE_GAP_MS, DASH_MS, DOT_MS, GAP_MS, SYMBOL_GAP_MS, TICK_MS};
 
     /// International Morse code (ITU-R M.1677-1) as the tree operators
     /// learn it by: from the root (index 1), a dot goes to index `2 * i`
@@ -36,13 +36,17 @@ mod reference {
     // past its end.
     const _: () = assert!(TREE.len() == 64);
 
-    /// The characters a buzz spells, read as a wearer would: a pulse is
-    /// a dot or a dash by its length, and a pause ends the symbol if
-    /// it's the long one. Panics on what's no Morse code at all: steps
-    /// of other lengths, a buzz that ends on a pause, a symbol of more
-    /// than five marks.
+    /// The characters a buzz spells, read as a wearer would: after the
+    /// cue (a tick, and its pause), a pulse is a dot or a dash by its
+    /// length, and a pause ends the symbol if it's the long one. Panics
+    /// on what's no notification's code at all: one with no cue before
+    /// it, steps of other lengths, a buzz that ends on a pause, a
+    /// symbol of more than five marks.
     pub fn read(steps: &[u16]) -> String {
         assert!(steps.len() % 2 == 1, "starts and ends on a pulse");
+        let Some(([TICK_MS, CUE_GAP_MS], steps)) = steps.split_first_chunk() else {
+            panic!("no cue: {steps:?}");
+        };
         let mut text = String::new();
         let mut at = 1;
         for (i, &ms) in steps.iter().enumerate() {
@@ -220,12 +224,15 @@ mod tests {
         }
     }
 
-    /// `Signal` from `Alice` is `... .-`, in the timings' terms.
+    /// `Signal` from `Alice` is the cue, then `... .-`, in the timings'
+    /// terms.
     #[test]
     fn app_then_sender() {
         assert_eq!(
             steps("Signal", "Alice").expect("has letters"),
             [
+                TICK_MS,
+                CUE_GAP_MS,
                 DOT_MS,
                 GAP_MS,
                 DOT_MS,
@@ -239,8 +246,44 @@ mod tests {
         );
         let initials = Initials::of("Signal".chars(), "Alice".chars()).expect("has letters");
         assert_eq!(initials.symbols(), 2);
-        // Two thirds of a second, as the README says.
-        assert_eq!(initials.steps().total_ms(), 720);
+        // As the README and the changelog say: 2.2 s, of which the
+        // code is 1.7 s.
+        assert_eq!(initials.steps().total_ms(), 2_230);
+        assert_eq!(initials.steps().total_ms() - CUE_MS, 1_700);
+    }
+
+    /// Every code, of one symbol or two, starts with the cue: the tick
+    /// a repeat has (the motor's `Pattern::TICK` is [`TICK_MS`] and
+    /// nothing else), then half a second's pause, and only then its
+    /// first mark. In numbers too, so that a change to either is one
+    /// to this test: the pause is the foreperiod the wearer learns.
+    #[test]
+    fn every_code_starts_with_the_cue() {
+        assert_eq!((TICK_MS, CUE_GAP_MS), (30, 500));
+        assert_eq!(CUE_MS, 530);
+        for a in SYMBOLS.chars() {
+            for b in SYMBOLS.chars().map(Some).chain([None]) {
+                let who = b.map(String::from).unwrap_or_default();
+                let steps = steps(&a.to_string(), &who).expect("a letter or digit");
+                assert_eq!(steps[..CUE_STEPS], [TICK_MS, CUE_GAP_MS], "{a} {who}");
+                // And a mark follows: the cue is never all there is.
+                assert!(
+                    matches!(steps.get(CUE_STEPS), Some(&(DOT_MS | DASH_MS))),
+                    "{a} {who}"
+                );
+            }
+        }
+    }
+
+    /// The timings are Morse's proportions at 12 words a minute (a
+    /// 100 ms dot), with the pause between the symbols stretched to
+    /// seven dots: what `morse`'s notes on the research come to.
+    #[test]
+    fn the_pace_is_a_novices() {
+        assert_eq!(1200 / u32::from(DOT_MS), 12);
+        assert_eq!(DASH_MS, 3 * DOT_MS);
+        assert_eq!(GAP_MS, DOT_MS);
+        assert_eq!(SYMBOL_GAP_MS, 7 * DOT_MS);
     }
 
     /// Every pair of symbols, and every symbol alone, reads back as
@@ -304,11 +347,12 @@ mod tests {
         assert_eq!(Initials::of("...".chars(), " - ".chars()), None);
     }
 
-    /// "Short, delicate, rapid": the longest of them all is `0 0`, as
-    /// [`LONGEST_MS`] says, within two seconds; no pair of letters takes
-    /// a second and a half; and the usual ones are about a second or less.
+    /// How long the codes take, cue included, as [`LONGEST_MS`]'s notes
+    /// have it: the longest of them all is `0 0`, 5.03 s; two letters
+    /// take 1.43 s to 3.83 s, 2.83 s at the median; and one alone 0.63 s
+    /// to 1.83 s.
     #[test]
-    fn durations_stay_short() {
+    fn durations_are_as_documented() {
         let mut longest = (0, String::new());
         let mut letters = Vec::new();
         for a in SYMBOLS.chars() {
@@ -323,20 +367,26 @@ mod tests {
             }
         }
         assert_eq!(longest, (LONGEST_MS, "00".to_owned()));
-        assert!(longest.0 <= 2_000, "{longest:?}");
-        let slowest = *letters.iter().max().expect("26 × 26 of them");
-        assert!(slowest < 1_500, "{slowest}");
-        let mean = letters.iter().sum::<u32>() / letters.len() as u32;
-        assert!(mean < 1_060, "{mean}");
+        assert_eq!(longest.0, 5_030);
+        letters.sort_unstable();
+        let count = letters.len();
+        assert_eq!(count, 26 * 26);
+        assert_eq!((letters[0], letters[count - 1]), (1_430, 3_830));
+        // (An even number of them: the two in the middle are the same.)
+        assert_eq!((letters[count / 2 - 1], letters[count / 2]), (2_830, 2_830));
+        let alone = |c: char| ms(&steps(&c.to_string(), "").expect("a letter"));
+        let alone = ('A'..='Z').map(alone);
+        assert_eq!((alone.clone().min(), alone.max()), (Some(630), Some(1_830)));
         // Some everyday ones.
-        for (app, who, at_most) in [
-            ("Signal", "Alice", 760),
-            ("WhatsApp", "Mum", 1_060),
-            ("Gmail", "Jon", 1_360),
-            ("Calendar", "", 500),
+        for (app, who, takes) in [
+            ("Signal", "Alice", 2_230),
+            ("Email", "Alice", 1_830),
+            ("WhatsApp", "Mum", 2_830),
+            ("Gmail", "Jon", 3_430),
+            ("Calendar", "", 1_630),
         ] {
             let ms = ms(&steps(app, who).expect("has letters"));
-            assert!(ms <= at_most, "{app} {who}: {ms}");
+            assert_eq!(ms, takes, "{app} {who}");
         }
     }
 
@@ -357,12 +407,13 @@ mod tests {
         assert_eq!(longest.len(), MAX_STEPS);
     }
 
-    /// A tick is fainter than the faintest of a code, a lone dot (`E`).
+    /// The shortest code there is: the cue, then a lone dot (`E`).
+    /// (That the dot is longer than the tick is the module's own
+    /// assertion.)
     #[test]
-    fn a_tick_is_shorter_than_any_code() {
+    fn the_shortest_code_is_a_dot_after_the_cue() {
         let e = steps("Email", "").expect("has letters");
-        assert_eq!(e, [DOT_MS]);
-        assert!(e[0] > TICK_MS);
+        assert_eq!(e, [TICK_MS, CUE_GAP_MS, DOT_MS]);
     }
 
     // ==========================================================================
@@ -554,9 +605,10 @@ mod proofs {
     /// Whatever the app's and the sender's first characters are, there's
     /// a code exactly when one of them is an ASCII letter or digit, and
     /// it's one `motor_task` can play: within the room for its steps,
-    /// starting and ending with the motor on, no step of no length, and
-    /// over within [`LONGEST_MS`], itself within two seconds. Nothing
-    /// panics (no index past the tables or the steps).
+    /// starting with the cue and ending with the motor on, no step of
+    /// no length, and over within [`LONGEST_MS`], itself within five and
+    /// a half seconds. Nothing panics (no index past the tables or the
+    /// steps).
     #[kani::proof]
     #[kani::unwind(7)]
     fn any_code_is_short_and_playable() {
@@ -581,8 +633,11 @@ mod proofs {
         let any: usize = kani::any();
         kani::assume(any < steps.len());
         assert!(steps[any] > 0);
+        // The cue, and a mark after it.
+        assert!(steps.len() > CUE_STEPS);
+        assert!(steps[0] == TICK_MS && steps[1] == CUE_GAP_MS);
         let ms = |i: usize| steps.get(i).map_or(0, |&ms| u32::from(ms));
-        const _: () = assert!(MAX_STEPS == 19);
+        const _: () = assert!(MAX_STEPS == 21);
         let total = ms(0)
             + ms(1)
             + ms(2)
@@ -601,11 +656,13 @@ mod proofs {
             + ms(15)
             + ms(16)
             + ms(17)
-            + ms(18);
-        assert!(total <= LONGEST_MS && total <= 2_000);
+            + ms(18)
+            + ms(19)
+            + ms(20);
+        assert!(total <= LONGEST_MS && total <= 5_500);
         kani::cover!(steps.len() == MAX_STEPS, "the longest: two digits");
         kani::cover!(total == LONGEST_MS, "0 0");
-        kani::cover!(steps.len() == 1, "a lone dot or dash");
+        kani::cover!(steps.len() == CUE_STEPS + 1, "a lone dot or dash");
         kani::cover!(!both, "one symbol alone");
         kani::cover!(!app.is_ascii() && both, "an accented letter");
     }

@@ -117,7 +117,8 @@ fn the_whole_watch() {
     assert_eq!(frames(&path).len(), 2);
 }
 
-/// A notification's buzz (`T E`: a dash, a pause, a dot) shakes the whole watch, a frame at each of the
+/// A notification's buzz (`T E`: the cue's tick and pause, then a dash,
+/// a pause, a dot) shakes the whole watch, a frame at each of the
 /// camera's marks while the motor runs and winds down, then lets it be:
 /// the same scene recorded panel-only has none of those frames, and both
 /// last as long.
@@ -133,12 +134,13 @@ fn the_whole_watch_shakes() {
     let screen = frames(&run("shake-screen", &scene("")).join("buzz.gif"));
     let total = |frames: &[(u16, Vec<u8>)]| frames.iter().map(|&(d, _)| d).sum::<u16>();
     assert_eq!(total(&watch), total(&screen));
-    // The buzz's 360 ms (its pause too, though the watch settles in it)
-    // and its wind-down: a dozen marks' worth of shaking, but nothing
-    // like a frame a mark for the 2 s.
+    // The buzz's 1.63 s, of which the motor is on for 430 ms (the tick,
+    // the dash, the dot), and winds down after each while the watch
+    // settles in the pauses: some thirty marks' worth of shaking, but
+    // nothing like a frame a mark for the 2 s.
     let shaken = watch.len() - screen.len();
     assert!(
-        (8..=25).contains(&shaken),
+        (20..=45).contains(&shaken),
         "{} vs {}",
         watch.len(),
         screen.len()

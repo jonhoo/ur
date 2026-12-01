@@ -333,7 +333,7 @@ fn morse_off_is_the_plain_buzz_across_a_reboot() {
     let (on, rest) = log.split_once("] off\n").expect("the script's echo");
     let (off, rebooted) = rest.split_once("] rebooted\n").expect("the script's echo");
     assert!(settings(on).contains(&"morse: not stored"), "{log}");
-    assert_eq!(buzzes(on), ["morse, 2 symbols, 720 ms", "tick"], "{log}");
+    assert_eq!(buzzes(on), ["morse, 2 symbols, 2230 ms", "tick"], "{log}");
     assert!(off.contains("booted"), "{log}");
     // (What else buzzes in between, a flat battery or the charger,
     // isn't this test's: only that no notification's is a code or a
@@ -356,7 +356,7 @@ fn morse_off_is_the_plain_buzz_across_a_reboot() {
     assert!(ok, "{log}");
     let (off, on) = log.split_once("] on\n").expect("the script's echo");
     assert_eq!(buzzes(off), ["notify", "notify"], "{log}");
-    assert_eq!(buzzes(on), ["morse, 2 symbols, 720 ms", "tick"], "{log}");
+    assert_eq!(buzzes(on), ["morse, 2 symbols, 2230 ms", "tick"], "{log}");
     assert!(settings(on).contains(&"morse: ON"), "{log}");
 }
 
@@ -366,10 +366,10 @@ fn morse_off_is_the_plain_buzz_across_a_reboot() {
 #[test]
 fn morse_is_on_unless_stored_as_off() {
     for (stored, shown, buzz) in [
-        ("", "not stored", "morse, 2 symbols, 720 ms"),
-        ("store 46 00\n", "ON", "morse, 2 symbols, 720 ms"),
+        ("", "not stored", "morse, 2 symbols, 2230 ms"),
+        ("store 46 00\n", "ON", "morse, 2 symbols, 2230 ms"),
         ("store 46 01\n", "OFF", "notify"),
-        ("store 46 02\n", "ON", "morse, 2 symbols, 720 ms"),
+        ("store 46 02\n", "ON", "morse, 2 symbols, 2230 ms"),
     ] {
         let dir = dir("flash-morse-stored");
         let flash = dir.join("flash.bin");

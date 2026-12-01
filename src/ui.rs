@@ -775,8 +775,8 @@ pub struct App {
     /// The settings' MORSE, as stored (`main` saves it when it changes):
     /// whether a notification buzzes its code, or the plain buzz.
     pub morse: morse::Setting,
-    /// Until when the last notification's Morse code plays: a repeat
-    /// before then would cut it short.
+    /// Until when the last notification's Morse code plays, its cue
+    /// included: a repeat before then would cut it short.
     morse_until: Instant,
     banner: Option<Banner>,
     /// The screen woke only to show a notification; sleep again after it.
@@ -3325,12 +3325,15 @@ impl App {
     ///
     /// It's the Morse code of the first letter or digit of the app, then
     /// of who it's from, as the banner names them (see
-    /// [`Initials::of`]), so the wrist says roughly what came in. The
-    /// same app and sender again within [`morse::REPEAT_WINDOW_S`] of
-    /// that is a faint tick ([`Pattern::TICK`]): a conversation spells
-    /// itself out once, not with every message. With nothing to spell
-    /// (neither has a letter or digit of ASCII's), the plain buzz that
-    /// every notification once had.
+    /// [`Initials::of`]), so the wrist says roughly what came in. A
+    /// cue comes first, for the wearer's attention: a faint tick, and
+    /// half a second's pause (see [`morse::CUE_GAP_MS`]). The same app
+    /// and sender again within [`morse::REPEAT_WINDOW_S`] of that is
+    /// the tick alone ([`Pattern::TICK`]): a conversation spells itself
+    /// out once, not with every message. With nothing to spell (neither
+    /// has a letter or digit of ASCII's), the plain buzz that every
+    /// notification once had, and no cue: there's nothing coming to
+    /// attend to.
     ///
     /// With the settings' MORSE off, that plain buzz is all there is,
     /// for every notification (see [`morse::Setting`]).
@@ -3338,7 +3341,10 @@ impl App {
     /// A newer buzz replaces whatever plays (see [`motor`]), so a repeat
     /// that comes while a code still plays (messages often come in
     /// twos and threes) has no tick: it would cut the code short, its
-    /// own most likely, and the code says all the tick would. A
+    /// own most likely, and the code says all the tick would. That
+    /// holds from the cue's tick on (`morse_until` is the end of all
+    /// the steps, the cue's too): a tick during the cue's pause would
+    /// leave the wearer waiting for a code that never comes. A
     /// notification from someone else does cut it short, for its own.
     /// TODO: play the newer code after the older one instead, if codes
     /// cut short turn out to be common (two conversations at once).
@@ -3374,6 +3380,7 @@ impl App {
             }
             (false, Some(initials)) => {
                 defmt::info!("notify: morse, symbols: {}", initials.symbols());
+                // The cue and the code: all of `Pattern::morse`'s steps.
                 let ms = initials.steps().total_ms();
                 self.morse_until = now + Duration::from_millis(ms.into());
                 Pattern::morse(initials)

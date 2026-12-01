@@ -1011,9 +1011,10 @@ pub fn run<F: Future>(future: F, on_frame: &mut Option<Box<dyn FnMut(Duration)>>
 }
 
 /// A pattern's name for the log. A notification's Morse code is named by
-/// how many symbols it has and how long it plays, which is what there
-/// is to check of it short of feeling it, and not by the symbols: the
-/// firmware never logs those (see `morse`), so neither does this.
+/// how many symbols it has and how long it plays (its cue included),
+/// which is what there is to check of it short of feeling it, and not by
+/// the symbols: the firmware never logs those (see `morse`), so neither
+/// does this.
 pub fn pattern_name(pattern: Pattern) -> String {
     if let Some(symbols) = pattern.morse_symbols() {
         let ms: u32 = pattern.steps().iter().map(|&ms| u32::from(ms)).sum();

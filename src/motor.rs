@@ -12,7 +12,8 @@
 //! lengths alone give a gentle start, without tying up a peripheral.)
 //!
 //! Most patterns are constants. A notification's is made as it arrives:
-//! the Morse code of who it's from (see [`crate::morse`]).
+//! a faint tick for attention, then the Morse code of who it's from (see
+//! [`crate::morse`]).
 
 #[cfg(target_os = "none")]
 use embassy_futures::select::{Either, select};
@@ -64,9 +65,10 @@ impl Pattern {
         }
     }
 
-    /// A notification's Morse code, played once. (No checks, as none of
-    /// [`Pattern::new`]'s apply to what doesn't repeat; that its steps
-    /// take time is [`morse`]'s to check.)
+    /// A notification's Morse code, played once, after its cue (a
+    /// [`Pattern::TICK`]'s tick and a pause: see [`morse::CUE_GAP_MS`]).
+    /// (No checks, as none of [`Pattern::new`]'s apply to what doesn't
+    /// repeat; that its steps take time is [`morse`]'s to check.)
     pub fn morse(initials: Initials) -> Self {
         Self {
             steps: Source::Morse(initials),
@@ -89,17 +91,20 @@ impl Pattern {
     pub const NOTIFY: Self = Self::new(&[60], None);
     /// A notification again, soon after its Morse code (see
     /// [`morse::Recent`]): a tick too short for the motor to get up to
-    /// speed, fainter than [`Pattern::NOTIFY`].
+    /// speed, fainter than [`Pattern::NOTIFY`]. It's the cue that every
+    /// code starts with, here with no code after it (see
+    /// [`morse::TICK_MS`] for why they're the same).
     pub const TICK: Self = Self::new(&[morse::TICK_MS], None);
     /// The next turn is near (see [`crate::route`]): two taps, so it isn't
     /// taken for a notification.
     ///
-    /// TODO: since notifications play Morse code, it can be: two short
+    /// TODO: since notifications play Morse code, it might be: two short
     /// pulses are close to an `I` (`..`, an app whose name starts with
-    /// one, with no sender), though these are longer (60 ms each, to a
-    /// dot's 40) and further apart (120 ms, to 60). Tell on the wrist
-    /// whether they're mixed up; if so, a pattern Morse has no symbol
-    /// for (six dots, say) would be free of it.
+    /// one, with no sender), though these are shorter (60 ms each, to a
+    /// dot's 100), and a code has its cue's tick half a second before
+    /// it, which these don't. Tell on the wrist whether they're mixed
+    /// up; if so, a pattern Morse has no symbol for (six dots, say)
+    /// would be free of it.
     pub const TURN: Self = Self::new(&[60, 120, 60], None);
     /// Incoming call: rings until stopped.
     pub const RING: Self = Self::new(&[400, 600], Some(0));
@@ -128,7 +133,7 @@ enum Source {
     Fixed(&'static [u16]),
     /// Worked out when played, from the few bytes that say which
     /// symbols: a request then stays small, where the steps themselves
-    /// would be 40 bytes of every one.
+    /// would be over 40 bytes of every one.
     Morse(Initials),
 }
 
