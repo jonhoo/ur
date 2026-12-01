@@ -66,9 +66,10 @@ on top:
   as it comes within 50 m.
 - **Notifications you can feel:** each buzzes the Morse code of two
   letters, the app's first and the sender's (Signal from Alice is `S A`:
-  `... .-`), briskly: under three quarters of a second for that one,
-  about a second for most. More from the same sender within 5 minutes is only a
-  faint tick. A setting turns the code off, for one plain short buzz
+  `... .-`), at a learner's pace, after a faint tick to say it's
+  coming: a little over two seconds for that one, about three for most.
+  More from the same sender within 5 minutes is only the faint tick. A
+  setting turns the code off, for one plain short buzz
   each.
 - **Media gestures:** double-tap to play or pause, and tap, then tap and
   hold, to skip, whether the screen is off, on a glance, or on the clock
@@ -197,14 +198,19 @@ than the time, without the buzz.
 
 The buzz is Morse code: the first letter or digit (A to Z, 0 to 9) of
 the app's name, a pause, then that of who it's from (an accented letter
-plays as its plain one: `Å` as `A`). A dot is a 40 ms
-tap and a dash a 120 ms buzz, so `S A` takes under three quarters of a
-second, and
-the longest there is (`0 0`) under two. With no sender, or none with
+plays as its plain one: `Å` as `A`). First comes a faint tick, then
+half a second's pause, so you know to pay attention to what follows. A
+dot is a 100 ms buzz and a dash a 300 ms one, 100 ms apart, with 700 ms
+between the two letters: Morse's own proportions at 12 words a minute, a
+pace that someone new to the code can follow by touch, with extra room
+between the letters. So `S A` takes 2.2 s from its tick, two letters
+about 2.8 s (3.8 s at most), and the longest there is (`0 0`) 5 s. With
+no sender, or none with
 such a letter (a name in Cyrillic, say), the app's letter plays alone;
 with none in the app's name, the sender's does; with neither, it's one
-short buzz. The same app and sender again within 5 minutes of that is a
-single faint tick, so a conversation spells itself out once, then at
+short buzz, with no tick before it. The same app and sender again
+within 5 minutes of that is the faint tick alone, with no code after
+it, so a conversation spells itself out once, then at
 most every 5 minutes. Messages the watch never buzzed for (in a quiet
 night, or during a call) don't count as the first. To do without the
 code, turn **MORSE** off on the settings' **NOTIFICATIONS**: every
