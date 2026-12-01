@@ -110,9 +110,11 @@ impl Pace {
     /// al.'s, where Morse's own is three: Farnsworth's idea, time to
     /// place the first letter before the second starts.
     ///
-    /// TODO: tune on the wrist (a dev kit); none of these has been felt
-    /// yet. If the marks of a symbol still run together, lengthen
-    /// `gap_ms` further (150, say) before anything else.
+    /// Felt on a dev kit (2026-12-01, `S A`, `E B`, `T H` and a repeat,
+    /// asked after the cue, the dots of `H` and the pause between the
+    /// letters): all felt right. If wear shows the marks of a symbol
+    /// running together after all, lengthen `gap_ms` (150, say) before
+    /// anything else.
     pub const LEARN: Self = Self {
         dot_ms: 100,
         dash_ms: 300,
@@ -151,7 +153,8 @@ impl Pace {
     /// the handful of letters a wearer already knows by feel, their
     /// apps' and contacts' initials.
     ///
-    /// TODO: tune on the wrist (a dev kit); these haven't been felt.
+    /// Felt on a dev kit (2026-12-01, the same letters as LEARN's, and a
+    /// repeat): all felt right, the dots of `H` included.
     pub const TRAINED: Self = Self {
         dot_ms: 60,
         dash_ms: 180,
