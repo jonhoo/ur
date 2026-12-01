@@ -307,69 +307,108 @@ fn buzzes(log: &str) -> Vec<&str> {
 const TAP_MORSE: &str =
     "button\nwait 1s\nleft\nleft\nleft\nleft\nwait 1s\ntap 40,20\nwait 1s\nbutton\nwait 1s\n";
 
-/// One from Alice on Signal, then another 20 s on: its code, then a
-/// repeat's tick, with MORSE on.
+/// One from Alice on Signal, then another 20 s on: with MORSE at a
+/// level, its code, then a repeat's tick; with it off, the plain buzz
+/// twice.
 const TWO_FROM_ALICE: &str = "notify Signal Alice\nwait 20s\nnotify Signal Alice\nwait 20s\n";
 
-/// With the settings' MORSE off, a notification has the plain buzz, and
-/// so has the same one again just after: no code, and no repeat's tick.
-/// That's kept across a reboot (the battery running flat, then the
-/// charger) and between runs. Turned back on, the next one plays its
-/// code, though the same came within the window while it was off: what
-/// played no code is no code's repeat.
+/// What two from Alice buzz at each level: `S A` after its cue at the
+/// level's pace (2.23 s to learn at, 1.25 s trained), then a tick.
+const LEARN: [&str; 2] = ["morse, 2 symbols, 2230 ms", "tick"];
+const TRAINED: [&str; 2] = ["morse, 2 symbols, 1250 ms", "tick"];
+const OFF: [&str; 2] = ["notify", "notify"];
+
+/// The log in parts, split at each of the script's `echo`es of `marks`
+/// in turn: what came before the first, between each two, and after
+/// the last.
+fn parts<'a>(mut log: &'a str, marks: &[&str]) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    for mark in marks {
+        let (before, after) = log
+            .split_once(&format!("] {mark}\n"))
+            .expect("the script's echo");
+        parts.push(before);
+        log = after;
+    }
+    parts.push(log);
+    parts
+}
+
+/// MORSE is off on a watch that never stored it: a notification has the
+/// plain buzz, and so has the same one again just after, with no code
+/// and no repeat's tick. A tap on the row is LEARN, the code at the
+/// pace to learn it at (the one just before, which played no code, is
+/// no code's repeat, so the next spells itself out); another is
+/// TRAINED, the brisk pace; and a third is off again. The level is kept
+/// across a reboot (the battery running flat, then the charger) and
+/// between runs.
 #[test]
-fn morse_off_is_the_plain_buzz_across_a_reboot() {
+fn morse_levels_cycle_and_survive_a_reboot() {
     let dir = dir("flash-morse");
     let flash = dir.join("flash.bin");
     let flash = flash.to_str().expect("UTF-8");
-    // On, as a watch with nothing stored is; then off.
+    // Off, as a watch with nothing stored is; then each level. (Five
+    // minutes between the levels, or the second's would be a repeat of
+    // the first's code: a tick.)
     let script = format!(
-        "connect\n{TWO_FROM_ALICE}settings\necho off\n{TAP_MORSE}{TWO_FROM_ALICE}\
-         battery 3300\nwait 90s\nexpect off\nbattery 3500 charging\nwait 5s\n\
+        "connect\n{TWO_FROM_ALICE}settings\necho learn\n{TAP_MORSE}{TWO_FROM_ALICE}settings\n\
+         echo trained\nwait 5m\n{TAP_MORSE}{TWO_FROM_ALICE}settings\n\
+         echo flat\nbattery 3300\nwait 90s\nexpect off\nbattery 3500 charging\nwait 5s\n\
          expect not off\necho rebooted\nconnect\n{TWO_FROM_ALICE}settings\n"
     );
-    let (ok, log) = run(&dir, "off.txt", &script, &["--flash", flash]);
+    let (ok, log) = run(&dir, "levels.txt", &script, &["--flash", flash]);
     assert!(ok, "{log}");
-    let (on, rest) = log.split_once("] off\n").expect("the script's echo");
-    let (off, rebooted) = rest.split_once("] rebooted\n").expect("the script's echo");
-    assert!(settings(on).contains(&"morse: not stored"), "{log}");
-    assert_eq!(buzzes(on), ["morse, 2 symbols, 2230 ms", "tick"], "{log}");
-    assert!(off.contains("booted"), "{log}");
-    // (What else buzzes in between, a flat battery or the charger,
-    // isn't this test's: only that no notification's is a code or a
-    // tick.)
-    let plain = |part| {
-        let buzzes = buzzes(part);
-        let notify = buzzes.iter().filter(|&&buzz| buzz == "notify").count();
-        let coded = buzzes
-            .iter()
-            .any(|buzz| buzz.starts_with("morse") || buzz == &"tick");
-        notify == 2 && !coded
+    let parts_of = parts(&log, &["learn", "trained", "flat", "rebooted"]);
+    let [off, learn, trained, flat, rebooted] = parts_of[..] else {
+        panic!("five parts: {log}");
     };
-    assert!(plain(off), "{log}");
-    assert!(plain(rebooted), "{log}");
-    assert!(settings(rebooted).contains(&"morse: OFF"), "{log}");
+    assert!(settings(off).contains(&"morse: not stored"), "{log}");
+    assert_eq!(buzzes(off), OFF, "{log}");
+    assert!(settings(learn).contains(&"morse: LEARN"), "{log}");
+    assert_eq!(buzzes(learn), LEARN, "{log}");
+    assert!(settings(trained).contains(&"morse: TRAINED"), "{log}");
+    assert_eq!(buzzes(trained), TRAINED, "{log}");
+    // (What buzzes over a flat battery or the charger isn't this
+    // test's: only that the watch booted anew.)
+    assert!(flat.contains("booted"), "{log}");
+    assert!(settings(rebooted).contains(&"morse: TRAINED"), "{log}");
+    assert_eq!(buzzes(rebooted), TRAINED, "{log}");
 
-    // The next run boots with it off; a tap turns it on again.
-    let script = format!("connect\n{TWO_FROM_ALICE}echo on\n{TAP_MORSE}{TWO_FROM_ALICE}settings\n");
-    let (ok, log) = run(&dir, "on.txt", &script, &["--flash", flash]);
+    // The next run boots with the level it had; a tap from the last
+    // one turns the code off, and one more starts over at LEARN. (Five
+    // minutes on from the trained code, so that nothing at LEARN is a
+    // repeat of that.)
+    let script = format!(
+        "connect\n{TWO_FROM_ALICE}echo off\nwait 5m\n{TAP_MORSE}{TWO_FROM_ALICE}settings\n\
+         echo learn\n{TAP_MORSE}{TWO_FROM_ALICE}settings\n"
+    );
+    let (ok, log) = run(&dir, "round.txt", &script, &["--flash", flash]);
     assert!(ok, "{log}");
-    let (off, on) = log.split_once("] on\n").expect("the script's echo");
-    assert_eq!(buzzes(off), ["notify", "notify"], "{log}");
-    assert_eq!(buzzes(on), ["morse, 2 symbols, 2230 ms", "tick"], "{log}");
-    assert!(settings(on).contains(&"morse: ON"), "{log}");
+    let parts_of = parts(&log, &["off", "learn"]);
+    let [trained, off, learn] = parts_of[..] else {
+        panic!("three parts: {log}");
+    };
+    assert_eq!(buzzes(trained), TRAINED, "{log}");
+    assert!(settings(off).contains(&"morse: OFF"), "{log}");
+    assert_eq!(buzzes(off), OFF, "{log}");
+    // Though the same came within the window while it was off: what
+    // played no code is no code's repeat.
+    assert!(settings(learn).contains(&"morse: LEARN"), "{log}");
+    assert_eq!(buzzes(learn), LEARN, "{log}");
 }
 
-/// The byte MORSE is stored as: off is 1, and anything else is on, as
-/// nothing stored is (a watch updated from before the setting), so only
-/// a wearer who turned it off has the plain buzz.
+/// The byte MORSE is stored as: 1 is LEARN and 2 is TRAINED, and
+/// anything else is off, as nothing stored is, so only a wearer who
+/// picked a level has the code.
 #[test]
-fn morse_is_on_unless_stored_as_off() {
+fn morse_is_off_unless_stored_as_a_level() {
     for (stored, shown, buzz) in [
-        ("", "not stored", "morse, 2 symbols, 2230 ms"),
-        ("store 46 00\n", "ON", "morse, 2 symbols, 2230 ms"),
-        ("store 46 01\n", "OFF", "notify"),
-        ("store 46 02\n", "ON", "morse, 2 symbols, 2230 ms"),
+        ("", "not stored", OFF[0]),
+        ("store 46 00\n", "OFF", OFF[0]),
+        ("store 46 01\n", "LEARN", LEARN[0]),
+        ("store 46 02\n", "TRAINED", TRAINED[0]),
+        ("store 46 03\n", "OFF", OFF[0]),
+        ("store 46 ff\n", "OFF", OFF[0]),
     ] {
         let dir = dir("flash-morse-stored");
         let flash = dir.join("flash.bin");

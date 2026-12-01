@@ -117,8 +117,9 @@ fn the_whole_watch() {
     assert_eq!(frames(&path).len(), 2);
 }
 
-/// A notification's buzz (`T E`: the cue's tick and pause, then a dash,
-/// a pause, a dot) shakes the whole watch, a frame at each of the
+/// A notification's buzz in Morse code, at the pace to learn it at
+/// (`T E`: the cue's tick and pause, then a dash, a pause, a dot),
+/// shakes the whole watch, a frame at each of the
 /// camera's marks while the motor runs and winds down, then lets it be:
 /// the same scene recorded panel-only has none of those frames, and both
 /// last as long.
@@ -126,7 +127,7 @@ fn the_whole_watch() {
 fn the_whole_watch_shakes() {
     let scene = |look: &str| {
         format!(
-            "time 2026-11-09 07:29:50 +01:00\nwait 0.2s\nrecord buzz.gif{look}\n\
+            "time 2026-11-09 07:29:50 +01:00\nmorse learn\nwait 0.2s\nrecord buzz.gif{look}\n\
              notify Tea Eve\nwait 2s\nstop\n"
         )
     };

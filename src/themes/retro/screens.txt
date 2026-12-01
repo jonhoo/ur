@@ -47,7 +47,8 @@ wait 1s
 
 # Right: the alarms (and one in the editor), the phone's, the three
 # settings screens (the look's, the grid's, and its key, and the
-# notifications', with MORSE on and off), the info, and storage mode's
+# notifications', with MORSE off and at each pace), the info, and storage
+# mode's
 # prompt.
 left
 wait 1s
@@ -79,7 +80,10 @@ wait 1s
 shot night-notifications-settings.png
 tap 40,20
 wait 1s
-shot night-notifications-settings-off.png
+shot night-notifications-settings-learn.png
+tap 40,20
+wait 1s
+shot night-notifications-settings-trained.png
 tap 40,20
 wait 1s
 left
@@ -247,7 +251,10 @@ wait 1s
 shot day-notifications-settings.png
 tap 40,20
 wait 1s
-shot day-notifications-settings-off.png
+shot day-notifications-settings-learn.png
+tap 40,20
+wait 1s
+shot day-notifications-settings-trained.png
 tap 40,20
 wait 1s
 left

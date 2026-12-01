@@ -92,8 +92,9 @@
 //!   nor FORCE with schemes of one side only in the build, and a tap on
 //!   either shows a banner with the FAQ entry that says why ("ONLY ONE
 //!   THEME", D01; "NO DAY THEMES" or "NO NIGHT THEMES", D02). On the
-//!   notifications': whether each buzzes in Morse code ("MORSE": on, or
-//!   off for the plain short buzz; see [`crate::morse`]).
+//!   notifications': whether each buzzes in Morse code ("MORSE": off,
+//!   for the plain short buzz, or the code at the pace to learn it at,
+//!   or at the pace of one trained in it; see [`crate::morse`]).
 //! - On the button grid, taps and holds are the grid's (see [`buttons`]
 //!   for how they become presses). While a press waits to see whether
 //!   more follows, its buttons stay lit; once sent, the last one shows the
@@ -773,7 +774,8 @@ pub struct App {
     /// again soon after only ticks (see [`App::buzz_notification`]).
     recent_buzzes: morse::Recent,
     /// The settings' MORSE, as stored (`main` saves it when it changes):
-    /// whether a notification buzzes its code, or the plain buzz.
+    /// whether a notification buzzes its code, and at which pace, or
+    /// the plain buzz.
     pub morse: morse::Setting,
     /// Until when the last notification's Morse code plays, its cue
     /// included: a repeat before then would cut it short.
@@ -3335,8 +3337,10 @@ impl App {
     /// notification once had, and no cue: there's nothing coming to
     /// attend to.
     ///
-    /// With the settings' MORSE off, that plain buzz is all there is,
-    /// for every notification (see [`morse::Setting`]).
+    /// With the settings' MORSE off, as it is until the wearer turns it
+    /// on, that plain buzz is all there is, for every notification;
+    /// LEARN and TRAINED are the code at a novice's pace and at a brisk
+    /// one (see [`morse::Setting`]).
     ///
     /// A newer buzz replaces whatever plays (see [`motor`]), so a repeat
     /// that comes while a code still plays (messages often come in
@@ -3360,11 +3364,11 @@ impl App {
         // Before anything is remembered of it: a notification that
         // played no code isn't one for a later tick to repeat, should
         // MORSE be turned on within the window.
-        if self.morse == morse::Setting::Off {
+        let Some(pace) = self.morse.pace() else {
             defmt::info!("notify: plain, morse off");
             motor::buzz(Pattern::NOTIFY);
             return;
-        }
+        };
         let key = morse::Key::of(newest.app.chars(), newest.who.chars());
         // Seconds since boot wrap after 136 years, as `Recent` allows.
         let repeat = self.recent_buzzes.repeats(key, now.as_secs() as u32);
@@ -3381,9 +3385,9 @@ impl App {
             (false, Some(initials)) => {
                 defmt::info!("notify: morse, symbols: {}", initials.symbols());
                 // The cue and the code: all of `Pattern::morse`'s steps.
-                let ms = initials.steps().total_ms();
+                let ms = initials.steps(pace).total_ms();
                 self.morse_until = now + Duration::from_millis(ms.into());
-                Pattern::morse(initials)
+                Pattern::morse(initials, pace)
             }
             (false, None) => {
                 defmt::info!("notify: plain, nothing to spell");

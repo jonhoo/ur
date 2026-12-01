@@ -25,7 +25,7 @@ use embassy_time::Duration;
 #[cfg(target_os = "none")]
 use embassy_time::Timer;
 
-use crate::morse::{self, Initials};
+use crate::morse::{self, Initials, Pace};
 
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "none"), derive(PartialEq, Eq))]
@@ -65,13 +65,14 @@ impl Pattern {
         }
     }
 
-    /// A notification's Morse code, played once, after its cue (a
-    /// [`Pattern::TICK`]'s tick and a pause: see [`morse::CUE_GAP_MS`]).
-    /// (No checks, as none of [`Pattern::new`]'s apply to what doesn't
-    /// repeat; that its steps take time is [`morse`]'s to check.)
-    pub fn morse(initials: Initials) -> Self {
+    /// A notification's Morse code at `pace`, played once, after its
+    /// cue (a [`Pattern::TICK`]'s tick and a pause: see
+    /// [`morse::CUE_GAP_MS`]). (No checks, as none of [`Pattern::new`]'s
+    /// apply to what doesn't repeat; that its steps take time is
+    /// [`morse`]'s to check.)
+    pub fn morse(initials: Initials, pace: &'static Pace) -> Self {
         Self {
-            steps: Source::Morse(initials),
+            steps: Source::Morse(initials, pace),
             repeat_from: None,
         }
     }
@@ -80,7 +81,7 @@ impl Pattern {
     pub fn steps(&self) -> Steps {
         match self.steps {
             Source::Fixed(steps) => Steps::Fixed(steps),
-            Source::Morse(initials) => Steps::Morse(initials.steps()),
+            Source::Morse(initials, pace) => Steps::Morse(initials.steps(pace)),
         }
     }
 
@@ -100,11 +101,11 @@ impl Pattern {
     ///
     /// TODO: since notifications play Morse code, it might be: two short
     /// pulses are close to an `I` (`..`, an app whose name starts with
-    /// one, with no sender), though these are shorter (60 ms each, to a
-    /// dot's 100), and a code has its cue's tick half a second before
-    /// it, which these don't. Tell on the wrist whether they're mixed
-    /// up; if so, a pattern Morse has no symbol for (six dots, say)
-    /// would be free of it.
+    /// one, with no sender), though a code has its cue's tick half a
+    /// second before it, which these don't (and a dot is 100 ms to
+    /// learn at, or 40, to these 60). Tell on the wrist whether they're
+    /// mixed up; if so, a pattern Morse has no symbol for (six dots,
+    /// say) would be free of it.
     pub const TURN: Self = Self::new(&[60, 120, 60], None);
     /// Incoming call: rings until stopped.
     pub const RING: Self = Self::new(&[400, 600], Some(0));
@@ -132,9 +133,9 @@ enum Source {
     /// A constant's.
     Fixed(&'static [u16]),
     /// Worked out when played, from the few bytes that say which
-    /// symbols: a request then stays small, where the steps themselves
-    /// would be over 40 bytes of every one.
-    Morse(Initials),
+    /// symbols and where their pace is: a request then stays small,
+    /// where the steps themselves would be over 40 bytes of every one.
+    Morse(Initials, &'static Pace),
 }
 
 /// A pattern's steps (see [`Pattern::steps`]): a slice of them.
@@ -255,7 +256,7 @@ impl Pattern {
     pub fn morse_symbols(&self) -> Option<u8> {
         match self.steps {
             Source::Fixed(_) => None,
-            Source::Morse(initials) => Some(initials.symbols()),
+            Source::Morse(initials, _) => Some(initials.symbols()),
         }
     }
 

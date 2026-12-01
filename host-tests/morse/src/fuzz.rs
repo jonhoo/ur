@@ -10,7 +10,7 @@
 //! cargo +nightly bolero test fuzz::any_texts_spell_their_initials --engine libfuzzer -T 10min
 //! ```
 
-use super::morse::{Initials, Key, LONGEST_MS, MAX_STEPS, RECENT, REPEAT_WINDOW_S, Recent};
+use super::morse::{Initials, Key, LONGEST_MS, MAX_STEPS, Pace, RECENT, REPEAT_WINDOW_S, Recent};
 use super::reference;
 
 /// Text from fuzzed bytes, as `Text::chars` gives the firmware a
@@ -35,7 +35,7 @@ fn any_texts_spell_their_initials() {
             let initials = Initials::of(app.chars(), who.chars());
             assert_eq!(initials.is_some(), !expected.is_empty(), "{app:?} {who:?}");
             if let Some(initials) = initials {
-                let steps = initials.steps();
+                let steps = initials.steps(&Pace::LEARN);
                 let steps = steps.as_slice();
                 assert_eq!(reference::read(steps), expected, "{app:?} {who:?}");
                 assert_eq!(usize::from(initials.symbols()), expected.len());

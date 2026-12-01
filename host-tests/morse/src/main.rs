@@ -13,7 +13,7 @@ fn main() {
 /// module's table to: reading a buzz back into the characters it spells.
 #[cfg(test)]
 mod reference {
-    use super::morse::{CUE_GAP_MS, DASH_MS, DOT_MS, GAP_MS, SYMBOL_GAP_MS, TICK_MS};
+    use super::morse::{CUE_GAP_MS, Pace, TICK_MS};
 
     /// International Morse code (ITU-R M.1677-1) as the tree operators
     /// learn it by: from the root (index 1), a dot goes to index `2 * i`
@@ -36,13 +36,20 @@ mod reference {
     // past its end.
     const _: () = assert!(TREE.len() == 64);
 
-    /// The characters a buzz spells, read as a wearer would: after the
-    /// cue (a tick, and its pause), a pulse is a dot or a dash by its
-    /// length, and a pause ends the symbol if it's the long one. Panics
-    /// on what's no notification's code at all: one with no cue before
-    /// it, steps of other lengths, a buzz that ends on a pause, a
-    /// symbol of more than five marks.
+    /// The characters a buzz spells at the pace to learn at (see
+    /// [`read_at`]).
     pub fn read(steps: &[u16]) -> String {
+        read_at(&Pace::LEARN, steps)
+    }
+
+    /// The characters a buzz spells, read as a wearer who knows `pace`
+    /// would: after the cue (a tick, and its pause), a pulse is a dot
+    /// or a dash by its length, and a pause ends the symbol if it's the
+    /// long one. Panics on what's no notification's code at all: one
+    /// with no cue before it, steps of other lengths (another pace's,
+    /// say), a buzz that ends on a pause, a symbol of more than five
+    /// marks.
+    pub fn read_at(pace: &Pace, steps: &[u16]) -> String {
         assert!(steps.len() % 2 == 1, "starts and ends on a pulse");
         let Some(([TICK_MS, CUE_GAP_MS], steps)) = steps.split_first_chunk() else {
             panic!("no cue: {steps:?}");
@@ -52,14 +59,14 @@ mod reference {
         for (i, &ms) in steps.iter().enumerate() {
             if i % 2 == 0 {
                 at = match ms {
-                    DOT_MS => 2 * at,
-                    DASH_MS => 2 * at + 1,
+                    ms if ms == pace.dot_ms => 2 * at,
+                    ms if ms == pace.dash_ms => 2 * at + 1,
                     _ => panic!("a pulse of {ms} ms"),
                 };
             } else {
                 match ms {
-                    GAP_MS => {}
-                    SYMBOL_GAP_MS => {
+                    ms if ms == pace.gap_ms => {}
+                    ms if ms == pace.symbol_gap_ms => {
                         text.push(char::from(TREE[at]));
                         at = 1;
                     }
@@ -120,8 +127,18 @@ mod tests {
 
     const SYMBOLS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
+    /// Both paces, by the names their settings show.
+    const PACES: [(&str, Pace); 2] = [("LEARN", Pace::LEARN), ("TRAINED", Pace::TRAINED)];
+
+    /// A notification's steps at the pace to learn at: what the tests
+    /// that aren't about the pace go by.
     fn steps(app: &str, who: &str) -> Option<Vec<u16>> {
-        Initials::of(app.chars(), who.chars()).map(|initials| initials.steps().as_slice().to_vec())
+        steps_at(&Pace::LEARN, app, who)
+    }
+
+    fn steps_at(pace: &Pace, app: &str, who: &str) -> Option<Vec<u16>> {
+        Initials::of(app.chars(), who.chars())
+            .map(|initials| initials.steps(pace).as_slice().to_vec())
     }
 
     fn ms(steps: &[u16]) -> u32 {
@@ -224,80 +241,106 @@ mod tests {
         }
     }
 
-    /// `Signal` from `Alice` is the cue, then `... .-`, in the timings'
+    /// `Signal` from `Alice` is the cue, then `... .-`, in each pace's
     /// terms.
     #[test]
     fn app_then_sender() {
-        assert_eq!(
-            steps("Signal", "Alice").expect("has letters"),
-            [
-                TICK_MS,
-                CUE_GAP_MS,
-                DOT_MS,
-                GAP_MS,
-                DOT_MS,
-                GAP_MS,
-                DOT_MS,
-                SYMBOL_GAP_MS,
-                DOT_MS,
-                GAP_MS,
-                DASH_MS
-            ]
-        );
         let initials = Initials::of("Signal".chars(), "Alice".chars()).expect("has letters");
         assert_eq!(initials.symbols(), 2);
-        // As the README and the changelog say: 2.2 s, of which the
-        // code is 1.7 s.
-        assert_eq!(initials.steps().total_ms(), 2_230);
-        assert_eq!(initials.steps().total_ms() - CUE_MS, 1_700);
+        for (name, pace) in PACES {
+            let (dot, dash) = (pace.dot_ms, pace.dash_ms);
+            let (gap, symbol_gap) = (pace.gap_ms, pace.symbol_gap_ms);
+            assert_eq!(
+                initials.steps(&pace).as_slice(),
+                [
+                    TICK_MS, CUE_GAP_MS, dot, gap, dot, gap, dot, symbol_gap, dot, gap, dash
+                ],
+                "{name}"
+            );
+        }
+        // As the README and the changelog say: 2.2 s to learn at, of
+        // which the code is 1.7 s, and 1.25 s for the trained.
+        assert_eq!(initials.steps(&Pace::LEARN).total_ms(), 2_230);
+        assert_eq!(initials.steps(&Pace::LEARN).total_ms() - CUE_MS, 1_700);
+        assert_eq!(initials.steps(&Pace::TRAINED).total_ms(), 1_250);
     }
 
-    /// Every code, of one symbol or two, starts with the cue: the tick
-    /// a repeat has (the motor's `Pattern::TICK` is [`TICK_MS`] and
-    /// nothing else), then half a second's pause, and only then its
-    /// first mark. In numbers too, so that a change to either is one
-    /// to this test: the pause is the foreperiod the wearer learns.
+    /// Every code, of one symbol or two, at either pace, starts with
+    /// the same cue: the tick a repeat has (the motor's `Pattern::TICK`
+    /// is [`TICK_MS`] and nothing else), then half a second's pause,
+    /// and only then its first mark. In numbers too, so that a change
+    /// to either is one to this test: the pause is the foreperiod the
+    /// wearer learns.
     #[test]
     fn every_code_starts_with_the_cue() {
         assert_eq!((TICK_MS, CUE_GAP_MS), (30, 500));
         assert_eq!(CUE_MS, 530);
-        for a in SYMBOLS.chars() {
-            for b in SYMBOLS.chars().map(Some).chain([None]) {
-                let who = b.map(String::from).unwrap_or_default();
-                let steps = steps(&a.to_string(), &who).expect("a letter or digit");
-                assert_eq!(steps[..CUE_STEPS], [TICK_MS, CUE_GAP_MS], "{a} {who}");
-                // And a mark follows: the cue is never all there is.
-                assert!(
-                    matches!(steps.get(CUE_STEPS), Some(&(DOT_MS | DASH_MS))),
-                    "{a} {who}"
-                );
+        for (name, pace) in PACES {
+            for a in SYMBOLS.chars() {
+                for b in SYMBOLS.chars().map(Some).chain([None]) {
+                    let who = b.map(String::from).unwrap_or_default();
+                    let steps = steps_at(&pace, &a.to_string(), &who).expect("a letter or digit");
+                    assert_eq!(
+                        steps[..CUE_STEPS],
+                        [TICK_MS, CUE_GAP_MS],
+                        "{name}: {a} {who}"
+                    );
+                    // And a mark follows: the cue is never all there is.
+                    let first = steps.get(CUE_STEPS).copied();
+                    assert!(
+                        first == Some(pace.dot_ms) || first == Some(pace.dash_ms),
+                        "{name}: {a} {who}"
+                    );
+                }
             }
         }
     }
 
-    /// The timings are Morse's proportions at 12 words a minute (a
-    /// 100 ms dot), with the pause between the symbols stretched to
+    /// The pace to learn at is Morse's proportions at 12 words a minute
+    /// (a 100 ms dot), with the pause between the symbols stretched to
     /// seven dots: what `morse`'s notes on the research come to.
     #[test]
-    fn the_pace_is_a_novices() {
-        assert_eq!(1200 / u32::from(DOT_MS), 12);
-        assert_eq!(DASH_MS, 3 * DOT_MS);
-        assert_eq!(GAP_MS, DOT_MS);
-        assert_eq!(SYMBOL_GAP_MS, 7 * DOT_MS);
+    fn the_pace_to_learn_at_is_a_novices() {
+        let pace = Pace::LEARN;
+        assert_eq!(1200 / u32::from(pace.dot_ms), 12);
+        assert_eq!(pace.dash_ms, 3 * pace.dot_ms);
+        assert_eq!(pace.gap_ms, pace.dot_ms);
+        assert_eq!(pace.symbol_gap_ms, 7 * pace.dot_ms);
+    }
+
+    /// The trained pace is the one tuned on the wrist before there were
+    /// two (30 words a minute), to the millisecond: what a wearer who
+    /// learnt it then still feels.
+    #[test]
+    fn the_trained_pace_is_the_one_tuned_on_the_wrist() {
+        let pace = Pace::TRAINED;
+        assert_eq!(1200 / u32::from(pace.dot_ms), 30);
+        assert_eq!(
+            (pace.dot_ms, pace.dash_ms, pace.gap_ms, pace.symbol_gap_ms),
+            (40, 120, 60, 260)
+        );
     }
 
     /// Every pair of symbols, and every symbol alone, reads back as
-    /// what it was made from.
+    /// what it was made from, at either pace; and one pace's code is
+    /// no code at the other's, so neither can be played for the other
+    /// unnoticed.
     #[test]
     fn every_pair_reads_back() {
-        for a in SYMBOLS.chars() {
-            let alone = steps(&a.to_string(), "").expect("a letter or digit");
-            assert_eq!(reference::read(&alone), a.to_string());
-            for b in SYMBOLS.chars() {
-                let pair = steps(&a.to_string(), &b.to_string()).expect("letters or digits");
-                assert_eq!(reference::read(&pair), format!("{a}{b}"));
+        for (_, pace) in PACES {
+            for a in SYMBOLS.chars() {
+                let alone = steps_at(&pace, &a.to_string(), "").expect("a letter or digit");
+                assert_eq!(reference::read_at(&pace, &alone), a.to_string());
+                for b in SYMBOLS.chars() {
+                    let pair =
+                        steps_at(&pace, &a.to_string(), &b.to_string()).expect("letters or digits");
+                    assert_eq!(reference::read_at(&pace, &pair), format!("{a}{b}"));
+                }
             }
         }
+        let trained = steps_at(&Pace::TRAINED, "Signal", "Alice").expect("has letters");
+        let misread = std::panic::catch_unwind(|| reference::read(&trained));
+        assert!(misread.is_err());
     }
 
     /// The first letter or digit of each, wherever it is in the text
@@ -324,7 +367,8 @@ mod tests {
         for who in ["", "   ", "...", "Жанна", "\u{2026}", "×÷"] {
             let initials = Initials::of("Signal".chars(), who.chars()).expect("the app's");
             assert_eq!(initials.symbols(), 1, "{who:?}");
-            assert_eq!(reference::read(initials.steps().as_slice()), "S", "{who:?}");
+            let steps = initials.steps(&Pace::LEARN);
+            assert_eq!(reference::read(steps.as_slice()), "S", "{who:?}");
         }
     }
 
@@ -335,7 +379,8 @@ mod tests {
         for app in ["", "  ", "Почта", "!?"] {
             let initials = Initials::of(app.chars(), "Alice".chars()).expect("the sender's");
             assert_eq!(initials.symbols(), 1, "{app:?}");
-            assert_eq!(reference::read(initials.steps().as_slice()), "A", "{app:?}");
+            let steps = initials.steps(&Pace::LEARN);
+            assert_eq!(reference::read(steps.as_slice()), "A", "{app:?}");
         }
     }
 
@@ -348,63 +393,98 @@ mod tests {
     }
 
     /// How long the codes take, cue included, as [`LONGEST_MS`]'s notes
-    /// have it: the longest of them all is `0 0`, 5.03 s; two letters
-    /// take 1.43 s to 3.83 s, 2.83 s at the median; and one alone 0.63 s
-    /// to 1.83 s.
+    /// have it for each pace: the longest of them all (`0 0`), the
+    /// range and the median of two letters, the range of one alone, and
+    /// some everyday ones.
     #[test]
     fn durations_are_as_documented() {
-        let mut longest = (0, String::new());
-        let mut letters = Vec::new();
-        for a in SYMBOLS.chars() {
-            for b in SYMBOLS.chars() {
-                let ms = ms(&steps(&a.to_string(), &b.to_string()).expect("letters or digits"));
-                if ms > longest.0 {
-                    longest = (ms, format!("{a}{b}"));
-                }
-                if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() {
-                    letters.push(ms);
+        struct Documented {
+            longest: u32,
+            letters: (u32, u32, u32),
+            alone: (u32, u32),
+            /// `S A`, `E A`, `W M`, `G J`, and `C` alone.
+            everyday: [u32; 5],
+        }
+        let documented = [
+            Documented {
+                longest: 5_030,
+                letters: (1_430, 2_830, 3_830),
+                alone: (630, 1_830),
+                everyday: [2_230, 1_830, 2_830, 3_430, 1_630],
+            },
+            Documented {
+                longest: 2_470,
+                letters: (870, 1_530, 1_950),
+                alone: (570, 1_110),
+                everyday: [1_250, 1_050, 1_490, 1_770, 1_030],
+            },
+        ];
+        for ((name, pace), documented) in PACES.into_iter().zip(documented) {
+            let ms =
+                |app: &str, who: &str| ms(&steps_at(&pace, app, who).expect("letters or digits"));
+            let mut longest = (0, String::new());
+            let mut letters = Vec::new();
+            for a in SYMBOLS.chars() {
+                for b in SYMBOLS.chars() {
+                    let ms = ms(&a.to_string(), &b.to_string());
+                    if ms > longest.0 {
+                        longest = (ms, format!("{a}{b}"));
+                    }
+                    if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() {
+                        letters.push(ms);
+                    }
                 }
             }
+            assert_eq!(longest, (pace.longest_ms(), "00".to_owned()), "{name}");
+            assert_eq!(longest.0, documented.longest, "{name}");
+            letters.sort_unstable();
+            let count = letters.len();
+            assert_eq!(count, 26 * 26);
+            // (An even number of them: the two in the middle are the same.)
+            assert_eq!(letters[count / 2 - 1], letters[count / 2], "{name}");
+            assert_eq!(
+                (letters[0], letters[count / 2], letters[count - 1]),
+                documented.letters,
+                "{name}"
+            );
+            let alone = ('A'..='Z').map(|c| ms(&c.to_string(), ""));
+            assert_eq!(
+                (alone.clone().min(), alone.max()),
+                (Some(documented.alone.0), Some(documented.alone.1)),
+                "{name}"
+            );
+            let everyday = [
+                ("Signal", "Alice"),
+                ("Email", "Alice"),
+                ("WhatsApp", "Mum"),
+                ("Gmail", "Jon"),
+                ("Calendar", ""),
+            ];
+            for ((app, who), takes) in everyday.into_iter().zip(documented.everyday) {
+                assert_eq!(ms(app, who), takes, "{name}: {app} {who}");
+            }
         }
-        assert_eq!(longest, (LONGEST_MS, "00".to_owned()));
-        assert_eq!(longest.0, 5_030);
-        letters.sort_unstable();
-        let count = letters.len();
-        assert_eq!(count, 26 * 26);
-        assert_eq!((letters[0], letters[count - 1]), (1_430, 3_830));
-        // (An even number of them: the two in the middle are the same.)
-        assert_eq!((letters[count / 2 - 1], letters[count / 2]), (2_830, 2_830));
-        let alone = |c: char| ms(&steps(&c.to_string(), "").expect("a letter"));
-        let alone = ('A'..='Z').map(alone);
-        assert_eq!((alone.clone().min(), alone.max()), (Some(630), Some(1_830)));
-        // Some everyday ones.
-        for (app, who, takes) in [
-            ("Signal", "Alice", 2_230),
-            ("Email", "Alice", 1_830),
-            ("WhatsApp", "Mum", 2_830),
-            ("Gmail", "Jon", 3_430),
-            ("Calendar", "", 1_630),
-        ] {
-            let ms = ms(&steps(app, who).expect("has letters"));
-            assert_eq!(ms, takes, "{app} {who}");
-        }
+        // The slower pace's is the longest there is.
+        assert_eq!(LONGEST_MS, Pace::LEARN.longest_ms());
     }
 
-    /// What `motor_task` and the wearer need of any code: it starts and
-    /// ends with the motor on, no step is skipped for having no length,
-    /// and it fits the steps there's room for.
+    /// What `motor_task` and the wearer need of any code, at either
+    /// pace: it starts and ends with the motor on, no step is skipped
+    /// for having no length, and it fits the steps there's room for.
     #[test]
     fn steps_are_playable() {
-        for a in SYMBOLS.chars() {
-            for b in SYMBOLS.chars().map(Some).chain([None]) {
-                let who = b.map(String::from).unwrap_or_default();
-                let steps = steps(&a.to_string(), &who).expect("a letter or digit");
-                assert!(steps.len() % 2 == 1 && steps.len() <= MAX_STEPS);
-                assert!(steps.iter().all(|&ms| ms > 0));
+        for (name, pace) in PACES {
+            for a in SYMBOLS.chars() {
+                for b in SYMBOLS.chars().map(Some).chain([None]) {
+                    let who = b.map(String::from).unwrap_or_default();
+                    let steps = steps_at(&pace, &a.to_string(), &who).expect("a letter or digit");
+                    assert!(steps.len() % 2 == 1 && steps.len() <= MAX_STEPS, "{name}");
+                    assert!(steps.iter().all(|&ms| ms > 0), "{name}");
+                }
             }
+            let longest = steps_at(&pace, "0", "0").expect("digits");
+            assert_eq!(longest.len(), MAX_STEPS, "{name}");
         }
-        let longest = steps("0", "0").expect("digits");
-        assert_eq!(longest.len(), MAX_STEPS);
     }
 
     /// The shortest code there is: the cue, then a lone dot (`E`).
@@ -412,8 +492,10 @@ mod tests {
     /// assertion.)
     #[test]
     fn the_shortest_code_is_a_dot_after_the_cue() {
-        let e = steps("Email", "").expect("has letters");
-        assert_eq!(e, [TICK_MS, CUE_GAP_MS, DOT_MS]);
+        for (name, pace) in PACES {
+            let e = steps_at(&pace, "Email", "").expect("has letters");
+            assert_eq!(e, [TICK_MS, CUE_GAP_MS, pace.dot_ms], "{name}");
+        }
     }
 
     // ==========================================================================
@@ -557,29 +639,43 @@ mod tests {
     // The setting
     // ==========================================================================
 
-    /// Nothing stored reads as zero (see `ui_loop::Stored::load`), and a
-    /// watch updated from before the setting has nothing stored: it must
-    /// keep its code. So must any byte but off's, which no release has
-    /// written.
+    /// Nothing stored reads as zero (see `ui_loop::Stored::load`), and
+    /// the code is off until the wearer turns it on: only the two
+    /// levels' own bytes turn it on, of all 256.
     #[test]
-    fn only_a_stored_off_is_off() {
-        assert_eq!(Setting::default(), Setting::On);
-        assert_eq!(Setting::On.to_byte(), 0);
+    fn only_a_stored_level_is_on() {
+        assert_eq!(Setting::default(), Setting::Off);
+        assert_eq!(Setting::Off.to_byte(), 0);
         for byte in 0..=u8::MAX {
-            let expected = if byte == 1 { Setting::Off } else { Setting::On };
+            let expected = match byte {
+                1 => Setting::Learn,
+                2 => Setting::Trained,
+                _ => Setting::Off,
+            };
             assert_eq!(Setting::from_byte(byte), expected, "{byte}");
         }
     }
 
     #[test]
     fn the_setting_is_stored_as_it_reads() {
-        for setting in [Setting::On, Setting::Off] {
+        let all = [Setting::Off, Setting::Learn, Setting::Trained];
+        for (i, setting) in all.into_iter().enumerate() {
+            assert_eq!(usize::from(setting.to_byte()), i);
             assert_eq!(Setting::from_byte(setting.to_byte()), setting);
-            // A tap goes to the other, and another back.
-            assert_ne!(setting.next(), setting);
-            assert_eq!(setting.next().next(), setting);
+            // A tap goes to the next, and three come back round.
+            assert_eq!(setting.next(), all[(i + 1) % all.len()]);
+            assert_eq!(setting.next().next().next(), setting);
             assert_ne!(setting.name(), setting.next().name());
         }
+        assert_eq!(all.map(Setting::name), ["OFF", "LEARN", "TRAINED"]);
+    }
+
+    /// Off plays no code, and each level plays its own pace.
+    #[test]
+    fn each_level_has_its_pace() {
+        assert_eq!(Setting::Off.pace(), None);
+        assert_eq!(Setting::Learn.pace(), Some(&Pace::LEARN));
+        assert_eq!(Setting::Trained.pace(), Some(&Pace::TRAINED));
     }
 }
 
@@ -622,7 +718,10 @@ mod proofs {
         let both = coded(app) && coded(who);
         assert_eq!(initials.symbols(), if both { 2 } else { 1 });
 
-        let steps = initials.steps();
+        // At either pace: whichever level the setting has, if it's on.
+        let setting = Setting::from_byte(kani::any());
+        let Some(pace) = setting.pace() else { return };
+        let steps = initials.steps(pace);
         let steps = steps.as_slice();
         assert!(steps.len() % 2 == 1 && steps.len() <= MAX_STEPS);
         // Any one of its steps, rather than each in turn, and the total
@@ -659,9 +758,14 @@ mod proofs {
             + ms(18)
             + ms(19)
             + ms(20);
+        assert!(total <= pace.longest_ms());
         assert!(total <= LONGEST_MS && total <= 5_500);
         kani::cover!(steps.len() == MAX_STEPS, "the longest: two digits");
-        kani::cover!(total == LONGEST_MS, "0 0");
+        kani::cover!(total == LONGEST_MS, "0 0, to learn at");
+        kani::cover!(
+            setting == Setting::Trained && total == pace.longest_ms(),
+            "0 0, trained"
+        );
         kani::cover!(steps.len() == CUE_STEPS + 1, "a lone dot or dash");
         kani::cover!(!both, "one symbol alone");
         kani::cover!(!app.is_ascii() && both, "an accented letter");

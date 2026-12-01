@@ -105,6 +105,8 @@ The wearer and the watch:
                              the Settings screen's BUTTONS row)
   grid 6|99                  the button grid's layout: six buttons, or two
                              layers, codes 1-99 (the GRID row)
+  morse off|learn|trained    whether notifications buzz in Morse code, and
+                             at which pace (the MORSE row; off unless set)
 Time:
   wait DURATION              e.g. 1.5s, 300ms, 10m, 2h (a bare number: seconds)
   until HH:MM                to the next time the clock shows HH:MM (and
@@ -563,6 +565,19 @@ pub fn execute(watch: &mut Watch, line: &str, output: &Output) -> Result<Next, S
                 other => return Err(format!("grid: {other}? (6 or 99)")),
             };
             watch.refresh();
+        }
+        // Saved, as a tap on the row would be: a script that's about the
+        // buzz needn't swipe to the settings for it (which would move
+        // every screenshot after), yet a reboot in it keeps the level.
+        "morse" => {
+            use crate::morse::Setting;
+            let setting = match need(0, "off|learn|trained")? {
+                "off" => Setting::Off,
+                "learn" => Setting::Learn,
+                "trained" => Setting::Trained,
+                other => return Err(format!("morse: {other}? (off, learn, or trained)")),
+            };
+            watch.change_settings(|app| app.morse = setting);
         }
 
         // ======================================================================

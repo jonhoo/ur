@@ -16,12 +16,11 @@
 //! tick, with nothing after it: a conversation's every message needn't
 //! spell itself out.
 //!
-//! For those who'd rather not, [`Setting`] turns all of it off: every
-//! notification then has the plain short buzz it had before, and no cue.
-//!
-//! The timings below are a novice's pace, from what's been measured of
-//! reading Morse code by touch; how they feel on this motor is still to
-//! be tuned on the wrist.
+//! All of it is off unless the wearer turns it on: [`Setting`] is off
+//! (the plain short buzz for every notification, and no cue), or one of
+//! two paces for the code (see [`Pace`]): one to learn it at, from
+//! what's been measured of reading Morse code by touch, and a brisk one
+//! for a wearer who knows their letters by feel.
 //!
 //! Privacy: a symbol of the sender's is a letter of a contact's name.
 //! Nothing here is logged or kept in flash, and callers must not log
@@ -36,77 +35,150 @@
 //
 // Morse's own proportions are dot 1, dash 3, the gap inside a symbol 1,
 // and the gap between symbols 3; its pace is the dot's length, in words
-// per minute (wpm) 1200 over the dot's milliseconds. These keep the
-// proportions of the marks, at 12 wpm (a 100 ms dot), and stretch the
-// pause between the two symbols.
+// per minute (wpm) 1200 over the dot's milliseconds.
 //
-// The first timings (dot 40, dash 120, gap 60, between symbols 260)
-// were for a code that's short, delicate and rapid. On the wrist of a
-// wearer new to Morse (2026-12-01), they were too fast to tell the
-// pattern at all, and the code was under way before it had their
-// attention. A 40 ms dot is 30 wpm, and what's been measured says
-// that's far past a novice's reach by touch:
-//
-// - Tan, Durlach, Rabinowitz, Reed & Santos, "Reception of Morse Code
-//   Through Motional, Vibrotactile, and Auditory Stimulation"
-//   (Perception & Psychophysics, 1997; 200 Hz vibration on a
-//   fingertip): subjects new to Morse didn't reach 95 % correct on
-//   single letters above 16 wpm (a 75 ms dot), and on random sequences
-//   of three letters reached 90 % only at 12 wpm (100 ms). Experienced
-//   operators managed three letters at 90 % only at 12 and 16 wpm by
-//   touch too. The rate for half of words right was 31 wpm by touch
-//   against 51 by ear for the operators, and 16 against 25 for the
-//   novices: touch needs a much slower pace than hearing does.
-// - Plaisier, Vermeer & Kappers, "Learning the Vibrotactile Morse Code
-//   Alphabet" (ACM Transactions on Applied Perception 17(3), 2020):
-//   novices learnt at least 15 letters in 30 minutes from coin
-//   vibration motors near the wrist, with a 103 ms dot, a 307 ms dash,
-//   and 730 ms (about 7 dots) between letters: Morse's ratios for the
-//   marks, at a slower pace, with more room between letters.
-// - Koch (1936) found 12 wpm the best speed of a character to learn
-//   at. Farnsworth timing keeps the characters at their own speed and
-//   stretches the gaps between them, which suits a reader who needs
-//   time to place one letter before the next starts.
-//
-// The motor here is harder to read than Tan's minishaker: an eccentric
-// mass, which takes tens of milliseconds to spin up and to coast down
-// (see `motor`), so a pause feels shorter than it is, and a short one
-// blurs. That argues for no faster than these, and perhaps for longer
-// pauses.
-//
-// TODO: tune on the wrist (a dev kit); none of these has been felt yet.
-// The cost of the pace is time: `S A` took 0.72 s, and now takes 1.7 s
-// after a cue of 0.53 s (see `LONGEST_MS`).
+// There are two paces, as nobody reads the code at one speed for life.
+// The first timings (now `Pace::TRAINED`) were tuned on the wrist to be
+// short, delicate and rapid, by someone who knew which letters to
+// expect. On the wrist of a wearer new to Morse (2026-12-01), they were
+// too fast to tell the pattern at all, and the code was under way
+// before it had their attention. So there's a pace to learn at
+// (`Pace::LEARN`), and a cue before the code at either (`CUE_GAP_MS`).
 
-/// How long the motor is on for a dot, in ms: 12 wpm, the pace at which
-/// Tan et al.'s novices read three letters by touch, Plaisier et al.'s
-/// learnt them (103 ms), and Koch's learnt fastest. Well clear of
-/// [`TICK_MS`] too: a dot has to be counted, not just noticed.
-pub const DOT_MS: u16 = 100;
+/// How fast a code plays: the lengths of its marks and of the pauses
+/// between them, in ms. The cue before it is the same at any pace (see
+/// [`CUE_GAP_MS`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pace {
+    /// How long the motor is on for a dot. More than [`TICK_MS`]: a dot
+    /// has to be counted, not just noticed.
+    pub dot_ms: u16,
+    /// How long the motor is on for a dash.
+    pub dash_ms: u16,
+    /// The pause between the marks of one symbol.
+    pub gap_ms: u16,
+    /// The pause between the two symbols: what keeps `. .-` (`E A`)
+    /// from `..-` (`U`).
+    pub symbol_gap_ms: u16,
+}
 
-/// How long the motor is on for a dash, in ms: Morse's three dots, as
-/// in both studies. By the end of a dot the motor is at full speed, so
-/// a dash is no stronger than a dot, only longer: the ratio is all that
-/// tells them apart, and it stays Morse's.
-pub const DASH_MS: u16 = 300;
+impl Pace {
+    /// A novice's pace: Morse's proportions for the marks at 12 wpm (a
+    /// 100 ms dot), with the pause between the two symbols stretched.
+    ///
+    /// A 40 ms dot (as [`Pace::TRAINED`]'s) is 30 wpm, and what's been
+    /// measured says that's far past a novice's reach by touch:
+    ///
+    /// - Tan, Durlach, Rabinowitz, Reed & Santos, "Reception of Morse
+    ///   Code Through Motional, Vibrotactile, and Auditory Stimulation"
+    ///   (Perception & Psychophysics, 1997; 200 Hz vibration on a
+    ///   fingertip): subjects new to Morse didn't reach 95 % correct on
+    ///   single letters above 16 wpm (a 75 ms dot), and on random
+    ///   sequences of three letters reached 90 % only at 12 wpm
+    ///   (100 ms). Experienced operators managed three letters at 90 %
+    ///   only at 12 and 16 wpm by touch too. The rate for half of words
+    ///   right was 31 wpm by touch against 51 by ear for the operators,
+    ///   and 16 against 25 for the novices: touch needs a much slower
+    ///   pace than hearing does.
+    /// - Plaisier, Vermeer & Kappers, "Learning the Vibrotactile Morse
+    ///   Code Alphabet" (ACM Transactions on Applied Perception 17(3),
+    ///   2020): novices learnt at least 15 letters in 30 minutes from
+    ///   coin vibration motors near the wrist, with a 103 ms dot, a
+    ///   307 ms dash, and 730 ms (about 7 dots) between letters: Morse's
+    ///   ratios for the marks, at a slower pace, with more room between
+    ///   letters.
+    /// - Koch (1936) found 12 wpm the best speed of a character to learn
+    ///   at. Farnsworth timing keeps the characters at their own speed
+    ///   and stretches the gaps between them, which suits a reader who
+    ///   needs time to place one letter before the next starts.
+    ///
+    /// So: the dot is 12 wpm's. The dash is Morse's three dots, as in
+    /// both studies; by the end of a dot the motor is at full speed, so
+    /// a dash is no stronger than a dot, only longer, and the ratio is
+    /// all that tells them apart. The pause between marks is Morse's
+    /// one dot. The pause between the symbols is seven dots, about
+    /// Plaisier et al.'s, where Morse's own is three: Farnsworth's idea,
+    /// time to place the first letter before the second starts.
+    ///
+    /// The motor here is harder to read than Tan's minishaker: an
+    /// eccentric mass, which takes tens of milliseconds to spin up and
+    /// to coast down (see [`crate::motor`]), so a pause feels shorter
+    /// than it is, and a short one blurs. That argues for no faster
+    /// than these, and perhaps for longer pauses.
+    ///
+    /// TODO: tune on the wrist (a dev kit); none of these has been felt
+    /// yet. If the marks of a symbol run together, lengthen `gap_ms`
+    /// (150, say) before anything else.
+    pub const LEARN: Self = Self {
+        dot_ms: 100,
+        dash_ms: 300,
+        gap_ms: 100,
+        symbol_gap_ms: 700,
+    };
 
-/// The pause between the marks of one symbol, in ms: Morse's one dot.
-///
-/// The motor coasts for tens of milliseconds after it's switched off
-/// (see [`crate::motor`]), and takes as long to spin up again, so the
-/// pause that's felt is shorter than this.
-/// TODO: feel it on a dev kit; if the marks of a symbol run together,
-/// lengthen this (150, say) before anything else.
-pub const GAP_MS: u16 = 100;
+    /// A brisk pace, about 30 wpm, for a wearer who reads the code
+    /// fluently: short, delicate and rapid, since they know which
+    /// letters to expect, and a long name in dashes is otherwise
+    /// seconds of buzzing.
+    ///
+    /// Tan et al. (see [`Pace::LEARN`]) found that even experienced
+    /// operators got only half of words right by touch at around
+    /// 31 wpm, so this isn't a pace to read unfamiliar text at: it's
+    /// for the handful of letters a wearer already knows by feel, their
+    /// apps' and contacts' initials.
+    ///
+    /// These keep Morse's order but not all its ratios. Tuned on the
+    /// wrist (a dev kit, 2026-11-30): the marks as first guessed from
+    /// the alarm ramp's (see [`crate::motor`]), which found 30 ms a
+    /// faint tick, felt right; only the pause between the symbols grew.
+    ///
+    /// - The dot: the motor takes tens of milliseconds to spin up, so
+    ///   40 ms is about as short as a pulse can be and still be felt as
+    ///   more than [`TICK_MS`]'s tick.
+    /// - The dash: Morse's three dots. By then the motor is at full
+    ///   speed, so a dash is stronger as well as longer, which helps to
+    ///   tell the two apart.
+    /// - The pause between marks: longer than Morse's one dot, as the
+    ///   motor also takes a while to spin down, and marks 40 ms apart
+    ///   would run together into one long buzz.
+    /// - The pause between the symbols: over four times that (Morse's
+    ///   ratio is 3). 200 at first; on the wrist, the two letters
+    ///   wanted a little more air between them.
+    pub const TRAINED: Self = Self {
+        dot_ms: 40,
+        dash_ms: 120,
+        gap_ms: 60,
+        symbol_gap_ms: 260,
+    };
 
-/// The pause between the two symbols, in ms: seven dots, about what
-/// Plaisier et al. gave their novices between letters (730 ms), where
-/// Morse's own is three (300). Farnsworth's idea: the marks keep their
-/// pace, and the wearer has time to place the first letter before the
-/// second starts. It's also what keeps `. .-` (`E A`) from `..-` (`U`):
-/// seven times [`GAP_MS`], where the first timings had a little over
-/// four.
-pub const SYMBOL_GAP_MS: u16 = 700;
+    /// The longest a notification's buzz plays at this pace, in ms: the
+    /// cue, then two symbols of five dashes (`0 0`).
+    pub const fn longest_ms(&self) -> u32 {
+        let symbol = 5 * self.dash_ms as u32 + 4 * self.gap_ms as u32;
+        CUE_MS + 2 * symbol + self.symbol_gap_ms as u32
+    }
+
+    /// What telling the marks apart rests on at any pace, checked as
+    /// the timings are edited (see the assertions below).
+    const fn tells_its_marks_apart(&self) -> bool {
+        // A mark or a pause of no length would be skipped by
+        // `motor_task`, running its neighbours together.
+        self.dot_ms > 0
+            && self.dash_ms > 0
+            && self.gap_ms > 0
+            && self.symbol_gap_ms > 0
+            // A tick is fainter than a dot: it's the cue, not a mark.
+            && TICK_MS < self.dot_ms
+            // A dash is at least twice a dot: closer than that, and the
+            // two feel the same.
+            && self.dash_ms >= 2 * self.dot_ms
+            // The symbols are further apart than their marks.
+            && self.symbol_gap_ms >= 2 * self.gap_ms
+            // And the tick stands apart from the code as a symbol does
+            // from the next.
+            && CUE_GAP_MS >= 2 * self.gap_ms
+    }
+}
 
 /// How long the motor is on for a tick, in ms: too short for the motor
 /// to get up to speed, so it's fainter than anything else a
@@ -129,8 +201,10 @@ pub const TICK_MS: u16 = 30;
 /// alertness built up over the first 500 ms after a warning), and
 /// tasks of touch show the same effect. Always the same length, so
 /// that attention can peak at the moment the code starts: a foreperiod
-/// that's fixed is one the wearer learns. Shorter than
-/// [`SYMBOL_GAP_MS`], but the tick can't be taken for a symbol of the
+/// that's fixed is one the wearer learns. The same at either pace:
+/// how long attention takes to gather doesn't depend on how well the
+/// wearer reads what follows. Shorter than [`Pace::LEARN`]'s pause
+/// between symbols, but the tick can't be taken for a symbol of the
 /// code: it's far fainter than a dot.
 pub const CUE_GAP_MS: u16 = 500;
 
@@ -143,42 +217,46 @@ pub const REPEAT_WINDOW_S: u32 = 5 * 60;
 /// How long the cue before every code takes, in ms: 0.53 s.
 pub const CUE_MS: u32 = TICK_MS as u32 + CUE_GAP_MS as u32;
 
-/// The longest a notification's buzz plays, in ms: the cue, then two
-/// symbols of five dashes (`0 0`), 5.03 s in all.
+/// The longest a notification's buzz plays at any pace, in ms:
+/// [`Pace::LEARN`]'s `0 0`, 5.03 s with its cue. ([`Pace::TRAINED`]'s
+/// is 2.47 s.)
 ///
-/// That's rare (an app and a sender that both start with a digit).
-/// Two letters take 2.83 s at the median with the cue (from 1.43 s for
-/// `E E` to 3.83 s for the likes of `J Q`); `S A` takes 2.23 s and
-/// `E A` 1.83 s. One letter alone takes 0.63 s (`E`) to 1.83 s (`J`).
+/// That's rare (an app and a sender that both start with a digit). With
+/// the cue, at [`Pace::LEARN`] and at [`Pace::TRAINED`]:
+///
+/// - `S A` takes 2.23 s, and 1.25 s; `E A` 1.83 s, and 1.05 s.
+/// - Two letters take 2.83 s at the median (from 1.43 s for `E E` to
+///   3.83 s for the likes of `J Q`), and 1.53 s (0.87 s to 1.95 s).
+/// - One letter alone takes 0.63 s (`E`) to 1.83 s (`J`), and 0.57 s
+///   to 1.11 s.
+///
 /// (`host-tests/morse` holds these figures to the timings.)
 pub const LONGEST_MS: u32 = {
-    let symbol = 5 * DASH_MS as u32 + 4 * GAP_MS as u32;
-    CUE_MS + 2 * symbol + SYMBOL_GAP_MS as u32
+    let (learn, trained) = (Pace::LEARN.longest_ms(), Pace::TRAINED.longest_ms());
+    if learn > trained { learn } else { trained }
 };
 
-// What telling the marks apart rests on, checked as the timings are
-// edited.
+// Checked as the timings are edited.
 const _: () = {
-    // A mark or a pause of no length would be skipped by `motor_task`,
-    // running its neighbours together.
-    assert!(TICK_MS > 0 && DOT_MS > 0 && DASH_MS > 0);
-    assert!(GAP_MS > 0 && SYMBOL_GAP_MS > 0 && CUE_GAP_MS > 0);
-    // A tick is fainter than a dot: it's the cue, not a mark.
-    assert!(TICK_MS < DOT_MS);
-    // A dash is at least 2.5 dots (Morse's is 3): closer than that, and
-    // a novice can't tell the two apart by length, which is all there
-    // is to tell them by.
-    assert!(2 * DASH_MS >= 5 * DOT_MS);
-    // The symbols are at least as far apart as Morse has them, three of
-    // the pauses between marks.
-    assert!(SYMBOL_GAP_MS >= 3 * GAP_MS);
-    // Nor is the cue's pause one from inside a symbol: the tick stands
-    // apart from the code.
-    assert!(CUE_GAP_MS >= 3 * GAP_MS);
-    // A check on the sums, not a budget: the pace is set by what a
-    // novice can read, not by how short the buzz is. But one that goes
-    // on for much longer than `0 0` does at these timings (5.03 s) is
-    // more likely a slip in one of them than a choice.
+    assert!(TICK_MS > 0 && CUE_GAP_MS > 0);
+    assert!(Pace::LEARN.tells_its_marks_apart());
+    assert!(Pace::TRAINED.tells_its_marks_apart());
+
+    // A novice has more to ask of the pace they learn at, with only a
+    // mark's length to go by (the motor is at full speed for either
+    // mark there): a dash at least 2.5 dots (Morse's is 3), and the
+    // symbols at least as far apart as Morse has them, three of the
+    // pauses between marks.
+    let learn = Pace::LEARN;
+    assert!(2 * learn.dash_ms >= 5 * learn.dot_ms);
+    assert!(learn.symbol_gap_ms >= 3 * learn.gap_ms);
+    // And the paces are the right way round.
+    assert!(learn.dot_ms > Pace::TRAINED.dot_ms);
+
+    // A check on the sums, not a budget: the pace to learn at is set
+    // by what a novice can read, not by how short the buzz is. But one
+    // that goes on for much longer than `0 0` does at these timings
+    // (5.03 s) is more likely a slip in one of them than a choice.
     assert!(LONGEST_MS <= 5_500);
 };
 
@@ -374,9 +452,9 @@ impl Initials {
         1 + u8::from(self.second.is_some())
     }
 
-    /// The motor's on and off times for it: the cue (a tick, and
-    /// [`CUE_GAP_MS`]'s pause), then the code.
-    pub fn steps(&self) -> Steps {
+    /// The motor's on and off times for it at `pace`: the cue (a tick,
+    /// and [`CUE_GAP_MS`]'s pause), then the code.
+    pub fn steps(&self, pace: &Pace) -> Steps {
         let mut steps = Steps {
             ms: [0; MAX_STEPS],
             len: 0,
@@ -393,10 +471,10 @@ impl Initials {
                 // longer one if it starts a symbol.
                 match (i, j) {
                     (0, 0) => {}
-                    (_, 0) => steps.push(SYMBOL_GAP_MS),
-                    _ => steps.push(GAP_MS),
+                    (_, 0) => steps.push(pace.symbol_gap_ms),
+                    _ => steps.push(pace.gap_ms),
                 }
-                steps.push(if dash { DASH_MS } else { DOT_MS });
+                steps.push(if dash { pace.dash_ms } else { pace.dot_ms });
             }
         }
         steps
@@ -413,7 +491,7 @@ pub const MAX_STEPS: usize = CUE_STEPS + 2 * (2 * MAX_MARKS - 1) + 1;
 /// Alternating on/off durations in milliseconds, starting and ending
 /// with "on": what [`crate::motor`] plays. Held here rather than behind
 /// a `&'static`, as the motor's other patterns are, since there are
-/// 36 × 37 of them.
+/// 36 × 37 of them at each pace.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Steps {
     ms: [u16; MAX_STEPS],
@@ -543,29 +621,42 @@ impl Recent {
 // The setting
 // ==============================================================================
 
-/// Whether notifications buzz in Morse code at all (the settings' MORSE,
-/// under NOTIFICATIONS). Off, each has the one short buzz that every
-/// notification had before the code, every time: no cue and no code,
-/// and no tick for a repeat either, as a tick alone means "the same as
-/// the code you just felt", and there was none.
+/// Whether notifications buzz in Morse code, and how fast (the
+/// settings' MORSE, under NOTIFICATIONS).
 ///
-/// On unless turned off: the code is what a watch that never stored this
-/// (0.12.2-rc.3 and before) plays.
+/// Off, each has the one short buzz that every notification had before
+/// the code, every time: no cue and no code, and no tick for a repeat
+/// either, as a tick alone means "the same as the code you just felt",
+/// and there was none.
+///
+/// Off unless turned on: a wrist that spells is something to choose,
+/// and a pace is the wearer's to pick with it. 0.12.2-rc.3, the one
+/// build released with the code, had no setting, and always played it
+/// (at what's now [`Pace::TRAINED`], with no cue): a watch updated from
+/// it goes back to the plain buzz until its wearer picks a level here.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Setting {
     #[default]
-    On,
     Off,
+    /// The code at [`Pace::LEARN`].
+    Learn,
+    /// The code at [`Pace::TRAINED`].
+    Trained,
 }
 
 impl Setting {
     /// As stored (`storage::key::MORSE`). Nothing stored reads as zero,
-    /// which is why on is zero: a watch updated from before the setting
-    /// keeps its code. Unknown values (none yet) read as the default too.
+    /// which is why off is zero. Unknown values (none yet) read as the
+    /// default too, off: a later build's level that this one doesn't
+    /// know is better quiet than at a pace the wearer didn't pick.
+    ///
+    /// (No release has stored this key, which came after 0.12.2-rc.3's
+    /// tag, so no watch holds a byte that meant something else.)
     pub fn from_byte(byte: u8) -> Self {
         match byte {
-            1 => Self::Off,
-            _ => Self::On,
+            1 => Self::Learn,
+            2 => Self::Trained,
+            _ => Self::Off,
         }
     }
 
@@ -573,18 +664,31 @@ impl Setting {
         self as u8
     }
 
-    /// The other one (a tap on MORSE).
+    /// The next one (a tap on MORSE): off, the pace to learn at, the
+    /// brisk one, and off again. The slower pace comes first, as
+    /// whoever turns the code on for the first time needs that one.
     pub fn next(self) -> Self {
         match self {
-            Self::On => Self::Off,
-            Self::Off => Self::On,
+            Self::Off => Self::Learn,
+            Self::Learn => Self::Trained,
+            Self::Trained => Self::Off,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::On => "ON",
             Self::Off => "OFF",
+            Self::Learn => "LEARN",
+            Self::Trained => "TRAINED",
+        }
+    }
+
+    /// The pace notifications' codes play at, if they play at all.
+    pub fn pace(self) -> Option<&'static Pace> {
+        match self {
+            Self::Off => None,
+            Self::Learn => Some(&Pace::LEARN),
+            Self::Trained => Some(&Pace::TRAINED),
         }
     }
 }
