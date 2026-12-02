@@ -14,14 +14,7 @@ missing below were test builds for the dev kit.
 
 ### Added
 
-- Buzz each notification as the Morse code of two letters, if you turn it on, so you can feel what came in without looking: the first letter or digit of the app's name, a pause, then that of who it's from (Signal from Alice is `S A`, `... .-`). Settings → NOTIFICATIONS → MORSE, a new settings screen after BUTTON GRID, picks OFF (the default: the plain short buzz with every notification, as before), LEARN, or TRAINED. A faint tick and half a second's pause come first at either level, so you know to pay attention. LEARN is a pace to learn the code at: a 100 ms dot and a 300 ms dash, with 700 ms between the two letters (12 words a minute, which research on reading Morse by touch found beginners can follow), so `S A` takes 2.3 s and two letters about 2.9 s (4 s at most). TRAINED is brisker, for when you know your letters by feel: a 60 ms dot and a 180 ms dash, with 420 ms between the letters (20 words a minute, about as fast as the same research found practised readers can follow by touch), so `S A` takes 1.6 s and two letters about 2 s (2.6 s at most). An accented letter plays as its plain one (`Å` as `A`). With no sender, the app's letter plays alone, and with nothing to spell, the short buzz as before. The same app and sender again within 5 minutes of that is the faint tick alone, with no code after it. The watch's own banners, long presses and media gestures buzz as they did (9942711, a862201, de05797, 54233be)
-- Try for a heart rate reading as soon as a run ends, however short, to catch the heart rate near its peak: after a minute or more at running pace (150 steps or more in the last 60 seconds), the watch measures the moment the wrist stops stepping and swinging, up to three minutes after, rather than waiting for its next turn and a calm wrist. A 76-second run was first read 3.6 minutes after it ended, at 118 BPM (b89bfa3)
-- Lock touch when something rests on the screen: once a touch has been held still on the lit screen for 3 seconds (bedding or a sleeve; a finger rarely stays that still), the screen goes off, and no touch wakes it or does anything until you press the button, which wakes the screen as usual, or until nothing has touched the screen for 2 minutes, after which the next tap works as any tap does. A finger that slides first (dragging an alarm's time) and a hold on the button grid can last as long as they like, and a call or a ringing alarm still takes its taps throughout (945671d)
-
 ### Changed
-
-- Log, in the logging build's field log, the movement and steps a minute that each workout started on, so that an errand's start can later be told from a workout's (aecc26c)
-- Log, in the logging build's field log, every change to an alarm's switch, the editor's DONE switching one on included, and the time and switch each visit to the alarm editor left: an alarm armed by DONE used to leave no line saying so (e5dbd84)
 
 ### Deprecated
 
@@ -29,12 +22,45 @@ missing below were test builds for the dev kit.
 
 ### Fixed
 
-- Count the readings a workout got toward the heart rate schedule, even when its last minutes read nothing (introduced in 0.12.0): the schedule went by the reading before the workout, so straight after one it called a reading overdue and spent a try on the doubled LED budget, and it held the tries that failed before the workout against the next ones. The same held for a long look at the clock face, and for a watch taken off after a reading. The readings themselves were always shown and sent to the phone (94e4885)
-- Turn the heart rate sensor off in a workout that has gone twenty minutes without a reading, rather than keep it on for the whole workout (introduced in 0.12.0): forty minutes of slow, stop-and-go shopping with a busy arm counted as a workout, and the sensor stayed on for all forty, some four points of battery, for a first reading after 31. The usual tries take over, at every moment the wrist goes still, and a reading puts the sensor back on for the rest of the workout. The two workouts that read well never went more than 16 minutes without a reading, so neither would have lost any (6c70364)
-- Keep a slide that the touch screen cut short as one touch: the touch screen sometimes reports a sliding finger as lifted for a moment, and the rest of the slide then acted as a tap where the finger had got to, or as a second swipe. So dragging the time in the alarm and timer editor down over START no longer starts the timer, and one slow swipe no longer scrolls a notification twice. The editor also ignores a tap in the first 0.2 s after a drag, for a finger that skips on the glass for longer (361ea7c)
-- Leave the heart rate sensor off after a walk, rather than turn it on for the ten minutes after some walks ended (introduced in 0.12.0): the walk's last minutes, and the slower ones as it wound down, were mistaken for a workout of their own, with the wearer already sitting down. A walk's minutes, however slow, now count toward no workout but the walk (6d8a419)
-- Keep the resting heart rate the watch has learnt, awake and asleep, across an update, a crash, or switching itself off, rather than learn it afresh at every start from the first two resting readings that agree: updated half an hour after a gym session, a watch that knew 54 BPM started over at 74 and stayed there for hours, so no reading under 89 counted as elevated. The first update to a version with this still starts afresh, as the version before it saved none, and a downgrade keeps the activity but not the resting heart rate (d7cfbbc)
-- Keep bedding from switching an alarm on: two nights running, just after midnight, touches from bedding woke the screen, found their way to the alarms, and switched one on (once by a long press on its row, once by DONE in its editor), and it rang the next afternoon. Both times something had first lain still on the screen for about 5 seconds, which now locks touch while the bedding is at it (see Added). A press that goes on to rest on an alarm's row itself switches the alarm back as touch locks, and leaves a running timer running (945671d)
+### Security
+
+## [0.12.2] - 2026-12-02
+
+The new ideas in it: **Morse notifications**, which you can turn on to
+feel who a notification is from, after a faint tick that says to pay
+attention, at a pace to learn at or one for when you know the letters;
+and **a touch lockout**, which keeps bedding or a sleeve resting on the
+screen from switching an alarm on. And among the fixes: **the resting
+heart rate kept across an update**, **walks no longer mistaken for a
+workout** as they wind down, **a reading as a run ends**, and **a slide
+the touch screen cut short kept as one touch**.
+
+A watch that ran 0.12.2-rc.3 played the code always; this release
+starts with it off, until it's turned on in Settings → NOTIFICATIONS.
+
+### Added
+
+- Buzz each notification as the Morse code of two letters, if you turn it on, so you can feel what came in without looking: the first letter or digit of the app's name, a pause, then that of who it's from (Signal from Alice is `S A`, `... .-`). Settings → NOTIFICATIONS → MORSE, a new settings screen after BUTTON GRID (so Info is a swipe further out), picks OFF (the default: the plain short buzz with every notification, as before), LEARN, or TRAINED. A faint tick and half a second's pause come first at either level, so you know to pay attention. LEARN is a pace to learn the code at: a 100 ms dot and a 300 ms dash, with 700 ms between the two letters (12 words a minute, which research on reading Morse by touch found beginners can follow), so `S A` takes 2.3 s and two letters about 2.9 s (4 s at most for two letters; a digit's code is longer). TRAINED is brisker, for when you know your letters by feel: a 60 ms dot and a 180 ms dash, with 420 ms between the letters (20 words a minute, about as fast as the same research found practised readers can follow by touch), so `S A` takes 1.6 s and two letters about 2 s (2.6 s at most for two letters). An accented letter plays as its plain one (`Å` as `A`). With no sender, the app's letter plays alone, and with nothing to spell, the short buzz as before. The same app and sender again within 5 minutes of that is the faint tick alone, with no code after it. The watch's own banners, long presses and media gestures buzz as they did (3e272b8, 9942711, b3ad4e2, a862201, de05797, 54233be, c2b53f9)
+- Lock touch when something rests on the screen: once a touch has been held still on the lit screen for 3 seconds (bedding or a sleeve; a finger rarely stays that still), the screen goes off, and no touch wakes it or does anything until you press the button, which wakes the screen as usual, or until nothing has touched the screen for 2 minutes, after which the next tap works as any tap does. A finger that slides first (dragging an alarm's time) and a hold on the button grid can last as long as they like, and a call or a ringing alarm still takes its taps throughout (945671d, 52c6b72)
+- Try for a heart rate reading as soon as a run ends, short or long, to catch the heart rate near its peak: after about a minute at running pace (150 steps or more in the last 60 seconds), the watch measures the moment the wrist stops stepping and swinging, up to three minutes after, rather than waiting for its next turn and a calm wrist. A 76-second run used to be first read 3.6 minutes after it ended, at 118 BPM, though the wrist had settled 68 seconds after it (b89bfa3, 31c8de9)
+
+### Changed
+
+- Log, in the logging build's (`ur-logging`) field log, what the ten minutes each workout started on averaged, in movement and in steps a minute (`workout: started, Effort (…; the ten averaged movement 2744, 35 steps)`), so that an errand's start can later be told from a workout's (aecc26c)
+- Log, in the logging build's (`ur-logging`) field log, every change to an alarm's switch, the editor's DONE switching one on included (`alarm: At(1) switched on by DONE`), and the time and switch each visit to the alarm editor left (`alarm: At(1) set to 15:30, on: true`): an alarm armed by DONE used to leave no line saying so (e5dbd84)
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+- Keep bedding from switching an alarm on: two nights running, just after midnight, touches from bedding woke the screen, found their way to the alarms, and switched one on (once by a long press on its row, once by DONE in its editor), and it rang the next afternoon. Both times something had first lain still on the screen for about 5 seconds, longer than the 3 that now lock touch while the bedding is at it (see Added). And should the press that rests be the one on an alarm's row, the alarm is switched back as touch locks, and a running timer it stopped runs on to ring when it was going to (945671d, 3c51da0)
+- Keep a slide that the touch screen cut short as one touch: the touch screen sometimes reports a sliding finger as lifted for a moment, and the rest of the slide then acted as a tap where the finger had got to, or as a second swipe. So dragging the time in the alarm and timer editor down over START no longer starts the timer, and one slow swipe no longer scrolls a notification twice. The editor also ignores a tap in the first 0.2 s after a drag, for a finger that skips on the glass for longer (361ea7c, 51107f0)
+- Keep the resting heart rate the watch has learnt, awake and asleep, across an update, a crash, or switching itself off, rather than learn it afresh at every start from the first two resting readings that agree: updated half an hour after a gym session, a watch that knew 54 BPM started over at 74 and stayed there for hours, so it took no heart rate under 89 BPM for a high one, and followed none of them up 4 minutes later as it does a high one. The first update to a version with this still starts afresh, as the version before it saved none, and a downgrade keeps the activity but not the resting heart rate (d7cfbbc, b1005fc)
+- Turn the heart rate sensor off in a workout that has gone twenty minutes without a reading, rather than keep it on for the whole workout (introduced in 0.12.0): forty minutes of slow, stop-and-go shopping with a busy arm counted as a workout, and the sensor stayed on for all forty, some four points of battery, for a first reading after 31 minutes. The usual tries take over, at every moment the wrist goes still, and a reading puts the sensor back on for the rest of the workout. The two workouts that read well never went more than 16 minutes without a reading, so neither would have lost any (6c70364)
+- Leave the heart rate sensor off after a walk, rather than turn it on for ten minutes or so after some walks ended (introduced in 0.12.0): the walk's last minutes, and the slower, stop-and-go ones as it wound down, were mistaken for a workout of their own, with the wearer already sitting down. A walk's minutes, slowed or not, now count toward no workout but the walk (6d8a419, 521cbf3)
+- Count the last reading a workout got toward the heart rate schedule, even when the workout went on for minutes without another (introduced in 0.12.0): the schedule went by the reading before the workout, so straight after a long one it took a reading to be overdue and spent a try on the doubled LED budget, and it held the tries that failed before the workout against the next ones. A try still follows such a workout, but on the usual budget. The same held for a long look at the clock face, and for a watch taken off after a reading. The readings themselves were always shown and sent to the phone (94e4885)
 
 ### Security
 
@@ -528,7 +554,8 @@ built up to that point, below.
 - Install under the PineTime's stock MCUBoot bootloader, and receive firmware updates over Bluetooth (fdc5a70)
 - Keep a field log in flash in the logging build, and fetch it over Bluetooth (57f261f)
 
-[Unreleased]: https://github.com/jonhoo/ur/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/jonhoo/ur/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/jonhoo/ur/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/jonhoo/ur/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/jonhoo/ur/compare/v0.11.2...v0.12.0
 [0.11.2]: https://github.com/jonhoo/ur/compare/v0.11.1...v0.11.2
