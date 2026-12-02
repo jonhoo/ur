@@ -932,7 +932,8 @@ media: PlayPause on the music screen
   the button and by a tap), `call: Accept`, `Reject` or `Ignore`,
   `find: found`, `2^: opened`, and the settings: `theme: ID, for the
   day: BOOL` (a scheme's ID, `palette::id` of its name), `force:`,
-  `brightness:`, `buttons:` and `grid:`.
+  `brightness:`, `buttons:`, `grid:` and `morse:` (OFF, LEARN or
+  TRAINED).
 - **`touch: locked: held still N ms`**: a long press on the lit screen
   was held on for 3 s (`touch_lock`), so the screen went off (the `ui:
   Off by Timer` line after it) and every touch is ignored (their

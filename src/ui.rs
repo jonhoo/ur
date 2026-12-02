@@ -152,7 +152,8 @@
 //!   ([`touch_lock::STILL_HOLD_MS`]), that nothing lasts for: something
 //!   lying on the screen (bedding, a sleeve) rather than a finger. Turn
 //!   the screen off, and ignore every touch, with it off or on, until the
-//!   button is pressed (see [`crate::touch_lock`], and
+//!   button is pressed, or until nothing has touched the screen for
+//!   [`touch_lock::QUIET_MS`] (see [`crate::touch_lock`], and
 //!   [`App::lock_at`]). A call or a ringing alarm still takes its
 //!   touches.
 //! - Turning the wrist to look (see [`crate::glance`]) while the screen is
