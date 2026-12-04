@@ -16,6 +16,8 @@ missing below were test builds for the dev kit.
 
 ### Changed
 
+- Rest the heart rate sensor for a minute and a half after each reading through hard work with your arms, rather than keep it on for as long as it reads: it comes back on after the rest and stays on until the next reading, so a pause between sets is still caught by a sensor that's already waiting for it, and you get a reading every couple of minutes instead of one after another. Hands that are merely busy start the same measuring as a workout, and the heart rate can't tell the two apart: on a day of travelling the watch took six such stretches for hard work and had the sensor on for 177 minutes of them, reading a resting heart rate (152 readings at a median 68 BPM in the longest, 74 minutes of an evening), which cost about 12 of the 30 points of battery that day used. Replayed with the rest, those take 27% less sensor time (most of it is spent waiting for a pause, which is as before) and keep a reading in 31 of their 38 pauses; a strength session takes 46% less and keeps 24 readings in 77 minutes, among them one in every pause that peaked at 90 BPM or more (the highest 107, where it had read 109). If twenty minutes bring no reading, the usual tries take over as before. In the logging build's (`ur-logging`) field log, `heart: effort read; sensor off for 90 s` marks each rest (40c088c)
+
 ### Deprecated
 
 ### Removed
