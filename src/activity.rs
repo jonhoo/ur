@@ -1342,7 +1342,8 @@ static RAN: AtomicU32 = AtomicU32::new(0);
 
 /// The workout under way, if the last minutes look like one (see
 /// [`workout::detect`], which this task asks as each minute ends):
-/// [`crate::heart`] measures continuously through it.
+/// [`crate::heart`] keeps the sensor on through an effort, but for a
+/// rest after each reading.
 pub fn workout() -> Option<workout::Kind> {
     workout::Kind::from_bits(WORKOUT.load(Ordering::Relaxed))
 }
@@ -2102,9 +2103,8 @@ pub async fn activity_task(i2c: Device) {
                         if asleep { "; asleep" } else { "" }
                     ),
                 }
-                // Starts the heart rate's continuous session (an effort's),
-                // or lets the one under way end, without waiting out its
-                // timer.
+                // Starts the heart rate's session for an effort, or lets
+                // the one under way end, without waiting out its timer.
                 crate::heart::wake();
             }
             // Every couple of minutes, the SPI flash is brought up to

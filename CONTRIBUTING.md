@@ -1076,8 +1076,21 @@ Some host-test crates replay decoded logs, to tune against real wrists:
     sessions through it have their usual lines (`heart: due (Calm)` for
     the calm moments it takes, being twenty minutes from a reading)
     between a `heart: workout session (Effort)` and an `over` of their
-    own; one that reads stays on, as the effort's session again, and
-    says `unread` once more if that too runs dry.
+    own; one that reads makes the effort one that's measured through
+    again, which says `unread` once more if that too runs dry. After
+    0.12.2, an effort's session ends at its first reading, and the
+    sensor is off for a minute and a half from it
+    (`workout::EFFORT_REST`): `heart: effort read; sensor off for S s`
+    after the `over` line, and the next `heart: workout session
+    (Effort)` as it comes on again, to stay on until it reads. So each
+    reading of an effort has `heart: N BPM after S s` (`S` being how
+    long the sensor waited for it), there are no `debug` readings
+    after it, and every session's samples are logged for its first two
+    minutes. A session someone looked at the clock face through, or
+    one of the schedule's, says `sensor off for` too when it ends
+    within a minute and a half of a reading, with what's left of that.
+    `scripts/effort_rest.py` replays the efforts of a log from before
+    this (0.11.3-rc.5 to 0.12.2) with a rest of any length.
 
   So, from a log alone: how many workouts a day and how long; whether a
   known workout was found, and how late; readings an effort, and where

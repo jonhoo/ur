@@ -1,8 +1,9 @@
 //! Telling a workout from ordinary activity, by the minute, so that its
 //! minutes can be marked as exercise, and the heart rate measured through
-//! the kind that can be (see `heart`, which measures continuously for as
-//! long as [`detect`] says an effort is under way, and not through a walk:
-//! see "Walks aren't measured through" below).
+//! the kind that can be (see `heart`, which keeps the sensor on from one
+//! reading's rest to the next reading for as long as [`detect`] says an
+//! effort is under way, see [`EFFORT_REST`], and not through a walk: see
+//! "Walks aren't measured through" below).
 //!
 //! Why it's needed: the heart rate's schedule waits for a calm wrist and
 //! backs off when a session fails, which suits a desk and loses exercise
@@ -42,8 +43,9 @@
 //! home kept the wrist at 1000-1800, never quiet for five minutes in a
 //! row, which was all that ended an effort then. So the start errs
 //! towards starting, and the end mustn't err towards going on. Nor need
-//! the sensor stay on through an effort that reads nothing: see
-//! [`EFFORT_DRY`].
+//! the sensor stay on through an effort that reads nothing (see
+//! [`EFFORT_DRY`]), or between the readings of one that reads well (see
+//! [`EFFORT_REST`]).
 //!
 //! TODO: that point per ten minutes is about three times what
 //! `heart`'s "Through a workout" and docs/power-plan.md reckon from an
@@ -60,8 +62,8 @@
 //! walks (111-125) sat within 2-10 BPM of the step rate (121-127), so
 //! rejecting the accelerometer's harmonics would reject the pulse too.
 //! Readings come in the pauses instead: a calm stretch of ~14 s is enough
-//! for one, and measuring continuously catches them all, where a session
-//! that first waits for calm needs ~18 s. The same logs held 18 such
+//! for one, and a sensor that's already on catches them all, where a
+//! session that first waits for calm needs ~18 s. The same logs held 18 such
 //! stretches inside walks and 90 inside efforts, where sessions read 4 and
 //! 18 times.
 //!
@@ -253,9 +255,10 @@ pub const EFFORT_END_MINUTES: usize = 5;
 /// the wearer sat down, which the quiet minutes say too.
 pub const EFFORT_LAPSE_MINUTES: usize = 10;
 
-/// How long (seconds) an effort's continuous session goes on without a
-/// reading, from the effort's start or its last reading, before the
-/// sensor is left to the heart rate's schedule again (see
+/// How long (seconds) an effort's sensor waits for a reading, from the
+/// effort's start or its last reading (the rest after that one,
+/// [`EFFORT_REST`], included), before it's left to the heart rate's
+/// schedule again (see
 /// [`measured_through`]). The effort itself goes on: its minutes are
 /// exercise as before, and its end is [`detect`]'s.
 ///
@@ -288,10 +291,10 @@ pub const EFFORT_LAPSE_MINUTES: usize = 10;
 /// effort a second of sensor, and is where the schedule starts taking
 /// every calm moment by itself (`heart_schedule::SEEK_AFTER`, which
 /// `heart` asserts this isn't under), so that the hand-over has no gap:
-/// as the continuous session ends, twenty minutes after the last reading
+/// as the effort's session ends, twenty minutes after the last reading
 /// at the least, the wrist's next calm starts a session, and a reading
-/// from it (or from any session, or a look at the clock face) puts the
-/// sensor back on for as long as the effort lasts and reads.
+/// from it (or from any session, or a look at the clock face) makes the
+/// sensor the effort's again for as long as it lasts and reads.
 ///
 /// What it saves is modest, then: the errand's sensor would have gone
 /// off after 20 of its 40 minutes. Its three later pauses (12 s of calm
@@ -321,6 +324,106 @@ pub const EFFORT_LAPSE_MINUTES: usize = 10;
 /// follow it).
 pub const EFFORT_DRY: u32 = 20 * 60;
 
+/// How long (seconds) the sensor is off after a reading, from whatever
+/// session, while an effort is under way: then it comes on again and stays
+/// on until the next reading (or [`EFFORT_DRY`]; see [`measured_through`]).
+///
+/// Why rest at all: up to 0.12.2 the sensor stayed on through an effort
+/// for as long as it read, and a wrist that reads easily was read every
+/// two seconds for as long as its hands were busy. On the sealed watch,
+/// 2026-12-03 and 04 (0.12.2, a trip), the rules found six efforts, none
+/// of them exercise, with the heart rate near rest through the four that
+/// lasted:
+///
+/// | effort (UTC) | length | sensor on | readings | median BPM (resting) |
+/// |---|---:|---:|---:|---:|
+/// | 12-03 13:35 | 36 min | 2159 s | 35 | 64 (62) |
+/// | 12-03 17:00 | 80 min | 2343 s | 8, at 83-87 | (71) |
+/// | 12-03 20:01 | 74 min | 4439 s | 152 | 68 (69) |
+/// | 12-04 08:03 | 21 min | 1260 s | 52 | 68 |
+///
+/// (The second is the one [`EFFORT_DRY`] ended, 1976 s in, as it's meant
+/// to; the rest of its seconds are the schedule's sessions after that.)
+/// The battery's reading fell from 78% to 74% in the hour of the
+/// first, and from 69% to 62% over the two hours around the third; the
+/// day used 30 points, about 12 of them in these. The heart rate can't
+/// tell them from exercise, to measure only that: the strength session
+/// of 2026-11-22 read 64/69/81 at its quartiles, on a resting 57. So the
+/// sensor does less for every effort instead: the six efforts' 281
+/// readings came in 38 pauses, seven to a pause.
+///
+/// Why off after one reading, and not on for so long in every few
+/// minutes: what an effort's session is for is the pause that only a
+/// sensor already on can read, and it can't be known when that comes. So
+/// the sensor still waits for each pause for as long as it takes. The
+/// rest only gives up the pauses that follow a reading closely, which are
+/// the ones that say least: the heart rate was just read.
+///
+/// Why a minute and a half: the strength session, the one effort known
+/// to be exercise (19:27 UTC, 77 minutes, 4621 s of sensor, 314 readings
+/// in 27 pauses and 39 of its minutes, the highest 109), had a median
+/// 90 s from one pause's last reading to the next pause's first: a rest
+/// between sets, then a set. Replayed (`scripts/effort_rest.py`, which
+/// has the model's details: a reading the log has is had if
+/// the sensor had been on for 12 s by then, and the rest follows it;
+/// with 18 s, the 30 s row reads 35, the next three a reading or two
+/// fewer, and from 90 s on they're the same):
+///
+/// | rest | sensor on | readings | pauses read | highest | highest pauses missed |
+/// |---:|---:|---:|---:|---:|---|
+/// | none (as logged) | 4621 s | 314 | 27 | 109 | |
+/// | 30 s | 3391 s | 41 | 27 | 109 | |
+/// | 60 s | 2955 s | 28 | 23 | 107 | 86, 82, 77 |
+/// | 80 s | 2621 s | 25 | 22 | 108 | 87, 86, 82 |
+/// | 90 s | 2495 s | 24 | 21 | 107 | 87, 86, 82 |
+/// | 100 s | 2284 s | 24 | 21 | 107 | 87, 82, 82 |
+/// | 110 s | 2184 s | 23 | 20 | 106 | 97, 87, 82 |
+/// | 120 s | 2341 s | 19 | 17 | 107 | 107, 97, 90 |
+/// | 180 s | 1855 s | 16 | 15 | 96 | 107, 97, 90 |
+///
+/// From 80 to 100 s the session keeps every pause that peaked at 90 BPM
+/// or more, a reading in 24 of its minutes, and its recovery (the sensor
+/// is on, waiting, through the sixteen minutes before it, as it was).
+/// Two minutes is where that stops: the rest then outlasts the set, and
+/// the reading right after it, which is the session's peak, falls in it
+/// (10 of 27 pauses missed, three of them among the highest). Ninety is
+/// the middle of what holds, since one session can't say where the edge
+/// is for the next.
+///
+/// What it saves: of that session's sensor time, 46%; of the trip's six
+/// efforts' 10622 s, 2832 s (27%), for 32 readings in 31 of their 38
+/// pauses, the highest still 87. Less than the readings' share, because
+/// most of an effort's sensor time was never spent reading, but waiting
+/// for a pause on a busy wrist: the first effort of the table waited 19.5
+/// minutes for one, and goes from 2159 s to 1799 s. Two minutes would
+/// save 33% of the trip's, three 39%: the user would rather spend battery
+/// than lose readings, and the strength session's peaks are the readings.
+///
+/// The price: a pause that begins and ends within 90 s of a reading is
+/// not read (6 of the strength session's 27, the highest at 87 BPM), and
+/// one that is read gives one reading where it gave a dozen, so its peak
+/// is the first agreement of two windows and not the best of a run (a
+/// mean 1.0 BPM under the run's highest, replayed).
+///
+/// TODO: the waiting is the larger cost, and this leaves it alone. Ending
+/// an on-period that has read nothing after 60 s, and resting 60 s then
+/// too (the script's `--cap 60 --rest 60`), replays to 1914 s for the
+/// strength session (18 of its 27 pauses,
+/// where this reads 21) and 5177 s for the trip's efforts (23 of 38,
+/// where this reads 31): half the trip's sensor time rather than three
+/// quarters, for a quarter of the pauses that are left. A cheaper sign of
+/// a pause than the LED (the accelerometer's, short of the calm a session
+/// start waits for, which undercounts: see [`EFFORT_DRY`]) would be the
+/// way to keep both, and needs efforts logged with the wrist's movement
+/// by the poll to set it by.
+///
+/// TODO: one strength session. With more efforts known to be exercise,
+/// replay them as above (`heart: effort read` to the next `heart: workout
+/// session` in a field log is one rest), and look at how soon after a
+/// rest the next reading came: if it's mostly at once, the rest is
+/// cutting into pauses.
+pub const EFFORT_REST: u32 = 90;
+
 const _: () = assert!(WALK_MINUTES <= WINDOW && WALK_END_MINUTES <= WINDOW);
 const _: () = assert!(EFFORT_MINUTES <= WINDOW && EFFORT_END_MINUTES <= WINDOW);
 const _: () = assert!(EFFORT_LAPSE_MINUTES <= WINDOW);
@@ -329,6 +432,10 @@ const _: () = assert!(WALK_END_STEPS < WALK_STEPS && EFFORT_END_MOVEMENT < EFFOR
 // Nor may an effort lapse in the minute it starts: the minutes that lapse
 // it leave too few others in the window to start one.
 const _: () = assert!(WINDOW - EFFORT_LAPSE_MINUTES < EFFORT_MINUTES);
+// A rest is over long before an effort is given up as unread: a reading
+// that fresh keeps the effort from being dry, so resting never hands an
+// effort to the schedule (see `measured_through`).
+const _: () = assert!(0 < EFFORT_REST && EFFORT_REST < EFFORT_DRY);
 
 /// What [`detect`]'s `since_walk` starts as: no walking that it knows of,
 /// so every minute of the [`WINDOW`] counts towards an effort.
@@ -496,19 +603,52 @@ pub fn hard_since_walking(recent: &[Minute; WINDOW], since_walk: u8) -> usize {
         .count()
 }
 
-/// Whether the heart rate is measured continuously now: through an
-/// effort (not a walk: see the module's docs) that began `since_start`
-/// seconds ago, for as long as it has read within [`EFFORT_DRY`], or is
-/// that young. `since_reading` is how long ago the latest reading came,
-/// from whatever session, if there has been one.
+/// What an effort under way asks of the heart rate sensor (see
+/// [`measured_through`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Through {
+    /// Nothing: there's no effort (a walk isn't measured through: see the
+    /// module's docs), or it has read nothing for [`EFFORT_DRY`]. The
+    /// heart rate's schedule decides.
+    No,
+    /// Off, for this many seconds more (never 0): the heart rate has just
+    /// been read (see [`EFFORT_REST`]).
+    Resting(u32),
+    /// On, until it reads.
+    On,
+}
+
+/// What the heart rate sensor is to do now for an effort (not a walk:
+/// see the module's docs) that began `since_start` seconds ago.
+/// `since_reading` is how long ago the latest reading came, from whatever
+/// session, if there has been one.
 ///
-/// The lesser of the two is what counts: a reading from before the
-/// effort began is older than its start, and vouches for nothing, so an
-/// effort that never reads is given up on [`EFFORT_DRY`] after it began;
-/// and one that has read, that long after it last did.
-pub fn measured_through(kind: Option<Kind>, since_start: u32, since_reading: Option<u32>) -> bool {
+/// An effort is measured through for as long as it has read within
+/// [`EFFORT_DRY`], or is that young. The lesser of the two is what counts:
+/// a reading from before the effort began is older than its start, and
+/// vouches for nothing, so an effort that never reads is given up on
+/// [`EFFORT_DRY`] after it began; and one that has read, that long after
+/// it last did.
+///
+/// Measured through, the sensor rests for [`EFFORT_REST`] after a
+/// reading, and is then on until the next. For the rest any reading
+/// counts, one from just before the effort began too: what it goes by is
+/// that the heart rate is known, not that the effort is readable. (So an
+/// effort can start resting, and one that a look at the clock face reads
+/// rests after the look.)
+pub fn measured_through(
+    kind: Option<Kind>,
+    since_start: u32,
+    since_reading: Option<u32>,
+) -> Through {
     let dry = since_reading.map_or(since_start, |reading| reading.min(since_start));
-    kind == Some(Kind::Effort) && dry < EFFORT_DRY
+    if kind != Some(Kind::Effort) || dry >= EFFORT_DRY {
+        return Through::No;
+    }
+    match since_reading {
+        Some(reading) if reading < EFFORT_REST => Through::Resting(EFFORT_REST - reading),
+        _ => Through::On,
+    }
 }
 
 /// What `recent`'s minutes average: their movement, and their steps. For

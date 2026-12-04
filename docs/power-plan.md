@@ -412,7 +412,9 @@ eight minutes of ten with the wrist moving hard, until three minutes
 without walking, or (for hard movement) five quiet minutes in a row or
 ten with none of them hard. From 0.12.0-rc.3 only through the second
 kind, an effort; see "Not through walks" below, which the figures here
-are from before. A moving wrist only reads in its pauses,
+are from before. (And after 0.12.2 it rests for a minute and a half
+after each reading: see "Not between an effort's readings".) A moving
+wrist only reads in its pauses,
 and a sensor that's already on catches a pause of ~14 s where a session
 needs ~18 s; the sealed watch's logs of 2026-11-07 to 20 held 18 such
 pauses in walks and 90 in efforts, where sessions read 4 and 18 times.
@@ -486,6 +488,37 @@ undercounts readings), at most 98 minutes are saved, in five of them.
 Ten minutes would save about twice that and take the sensor off the strength
 session for the six minutes before its recovery was first read, which
 is the wrong trade for the user's "readings over battery".
+
+#### Not between an effort's readings
+
+On 2026-12-03 and 04 the sealed watch (0.12.2, on a trip) found six
+efforts, none of them exercise, and had the sensor on for 10622 s of
+them (177 minutes): an evening of busy hands at 6 steps a minute was 74
+of those, read 152 times at a median 68 BPM on a resting 69, while the
+battery's reading fell from 69% to 62% over the two hours around it.
+The day used 30 points, about 12 of them in efforts. The heart rate
+doesn't tell such an effort from the one strength session the logs hold
+(2026-11-22: quartiles 64/69/81 on a resting 57), so the saving has to
+come from every effort.
+
+So after 0.12.2 a reading turns an effort's sensor off for a minute and
+a half (`workout::EFFORT_REST`), and then it's on again until the next
+reading, however long that takes. Replayed (`scripts/effort_rest.py`),
+the trip's efforts take 7790 s of sensor rather than 10622 (27% less)
+and keep 32 of their 281 readings, in 31 of their 38 pauses; the
+strength session 2495 s rather than 4621 (46% less), 24 of its 314
+readings, in 21 of its 27 pauses and 24 of the 39 minutes that had one,
+with every pause that peaked at 90 BPM or more among them (the highest
+kept 107, of 109). At two minutes it loses three of those peaks, the
+session's highest among them, for three points less sensor time: a rest
+that outlasts the set misses the reading right after it.
+
+The saving is smaller than the readings' share because most of an
+effort's sensor time is the wait for a pause, not the reading: the
+first of the trip's efforts waited 19.5 minutes for one. Ending an
+unread on-period after a minute as well would halve the trip's sensor
+time, and lose a quarter of the pauses that resting alone keeps (TODO;
+see `workout::EFFORT_REST`).
 
 The logging build's longer sessions (0.11.0 to 0.11.3-rc.2, ~2 mAh a
 day) are gone; it still logs the accelerometer's samples through every

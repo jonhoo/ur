@@ -62,9 +62,10 @@
 //! looking, so `heart` measures right away), but their readings count as
 //! measurements, and their LED time comes out of the budget.
 //!
-//! Nor is the session of a workout of hard work (an effort; see
+//! Nor are the sessions of a workout of hard work (an effort; see
 //! [`crate::workout`], and `heart`'s "Through a workout"): the sensor
-//! stays on through it, as for the clock face, because what this schedule
+//! is on through it until it reads, as for the clock face, and again a
+//! minute and a half after each reading, because what this schedule
 //! waits for (a calm wrist) and does about failure (back off) both lose
 //! its pauses. (A walk is this schedule's like any other minutes: a wrist
 //! that swings at pace has no pauses to catch, and a sensor left on
@@ -72,12 +73,12 @@
 //! that has read nothing for twenty minutes is this schedule's again,
 //! until a session of its reads: see `heart`'s "An effort that reads
 //! nothing".) The schedule
-//! hears of it as a watched session that cost one session's LED
-//! ([`SESSION_RESERVE`]), whose last reading is never a resting one, and
-//! counts from when it came, should the session have gone on for long
-//! after it (see [`Schedule::read_earlier`]); and it carries on from
-//! there, most often at [`ELEVATED_INTERVAL`], which follows the
-//! recovery.
+//! hears of them as watched sessions that cost one session's LED between
+//! them ([`SESSION_RESERVE`]), each ending with a reading that is never
+//! a resting one (or one that counts from when it came, should a look at
+//! the clock face have kept the session going for long after it: see
+//! [`Schedule::read_earlier`]); and it carries on from the last, most
+//! often at [`ELEVATED_INTERVAL`], which follows the recovery.
 //!
 //! **Never on the charger** (see [`Schedule::charger`]): no session starts
 //! while its power is present, scheduled or watched, and one under way
