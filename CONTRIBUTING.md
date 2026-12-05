@@ -952,6 +952,15 @@ notification or a call says is ever logged, nor its app or sender. A
 look at the wrist is two lines (on and off) of ~17 bytes; the four days
 of 0.11.3-rc.3's log would have had under 2000 of them, 2% more log.
 
+Where the watch was, a log says only to within a kilometre: **`ble:
+location now 59.91, 10.75`**, the latitude and the longitude (east
+positive) to the nearest hundredth of a degree, each time the phone's
+location has moved by about a kilometre. That's how `geo::Location`
+logs, wherever it's logged (`hundredths` in `src/geo.rs`). Builds up to
+0.12.2 logged it to the millionth of a degree (`Location {
+latitude_micro: …, longitude_micro: … }`), about 10 cm: mind that before
+passing one of their logs on.
+
 Some host-test crates replay decoded logs, to tune against real wrists:
 
 - `host-tests/sleep`: `cargo run --release -- decoded.log [stages.txt]`

@@ -22,7 +22,10 @@ use crate::sun::{self, Sun};
 
 /// A position, in millionths of a degree (about 10 cm; far finer than
 /// anything here needs, but compact and exact to store).
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+///
+/// Not `defmt::Format` by derive: a log shows it only coarsely (see the
+/// impl below), so that no line gives the wearer's position away.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Location {
     pub latitude_micro: i32,
     /// East positive.
@@ -68,6 +71,52 @@ impl Location {
             latitude_micro: i32::from_le_bytes([a, b, c, d]),
             longitude_micro: i32::from_le_bytes([e, f, g, h]),
         }
+    }
+}
+
+/// A coordinate as a log shows it: to the nearest hundredth of a degree,
+/// as a sign (`"-"` or nothing), whole degrees and hundredths.
+///
+/// Field logs leave the watch (see CONTRIBUTING.md), and where the wearer
+/// is to the metre isn't theirs to carry; to within a kilometre is. A
+/// hundredth of a degree is at most 1.12 km (of latitude, at the poles;
+/// of longitude 1.11 km at the equator, and less by the latitude's
+/// cosine: 0.56 km in Oslo). So rounding to the nearest is off by at most
+/// 0.56 km north or south and as much east or west, 0.79 km with both at
+/// their worst. A tenth of a degree would be off by up to 7.9 km, which
+/// no longer tells a log's reader one town from the next.
+///
+/// Halves round away from zero, and what rounds to zero has no sign.
+/// Any `i32` will do, as a location read from flash may be anything.
+fn hundredths(micro: i32) -> (&'static str, u16, u8) {
+    // The remainder has the dividend's sign and is under 10 000 either
+    // way, so its halves are -1, 0 or 1: one more, on the same side.
+    let rounded = micro / 10_000 + (micro % 10_000) / 5_000;
+    let size = rounded.unsigned_abs();
+    (
+        if rounded < 0 { "-" } else { "" },
+        (size / 100) as u16,
+        (size % 100) as u8,
+    )
+}
+
+/// Latitude then longitude, each as [`hundredths`] has it: `59.91, 10.75`.
+/// This is a location's only way into a log. (Its fields are plain
+/// integers, which nothing can keep out of one: don't log those.)
+impl defmt::Format for Location {
+    fn format(&self, f: defmt::Formatter) {
+        let (south, latitude, latitude_hundredths) = hundredths(self.latitude_micro);
+        let (west, longitude, longitude_hundredths) = hundredths(self.longitude_micro);
+        defmt::write!(
+            f,
+            "{=str}{=u16}.{=u8:02}, {=str}{=u16}.{=u8:02}",
+            south,
+            latitude,
+            latitude_hundredths,
+            west,
+            longitude,
+            longitude_hundredths,
+        );
     }
 }
 
@@ -265,4 +314,62 @@ pub fn is_daytime() -> bool {
     };
     let Some(sun) = sun() else { return false };
     sun.contains(u16::from(now.hour) * 60 + u16::from(now.minute))
+}
+
+// Run by the simulator's `cargo test` (it builds this module as the
+// firmware has it); the firmware itself has no tests.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As a log line shows a coordinate.
+    fn logged(micro: i32) -> String {
+        let (sign, degrees, hundredths) = hundredths(micro);
+        format!("{sign}{degrees}.{hundredths:02}")
+    }
+
+    #[test]
+    fn a_logged_coordinate_is_to_the_nearest_hundredth() {
+        assert_eq!(logged(HOME.latitude_micro), "59.91");
+        assert_eq!(logged(HOME.longitude_micro), "10.75");
+        // Down and up, with a zero to keep in the hundredths.
+        assert_eq!(logged(12_004_999), "12.00");
+        assert_eq!(logged(12_005_000), "12.01");
+        assert_eq!(logged(12_095_000), "12.10");
+        assert_eq!(logged(12_995_000), "13.00");
+        assert_eq!(logged(180_000_000), "180.00");
+    }
+
+    /// South and west round by their size, as north and east do: not
+    /// towards the north-east (flooring) or towards zero (truncating).
+    #[test]
+    fn a_negative_coordinate_rounds_as_its_positive() {
+        assert_eq!(logged(-427_310), "-0.43");
+        assert_eq!(logged(-434_999), "-0.43");
+        assert_eq!(logged(-435_000), "-0.44");
+        assert_eq!(logged(-33_868_800), "-33.87");
+        assert_eq!(logged(-78_467_800), "-78.47");
+        assert_eq!(logged(-179_995_000), "-180.00");
+        // Within half a hundredth of the equator or the meridian: zero
+        // from either side, and without a sign.
+        assert_eq!(logged(-4_999), "0.00");
+        assert_eq!(logged(4_999), "0.00");
+        assert_eq!(logged(-5_000), "-0.01");
+    }
+
+    /// What's logged is within half a hundredth of a degree of the truth
+    /// for every coordinate, those no phone sends included (a location
+    /// comes from flash unchecked).
+    #[test]
+    fn a_logged_coordinate_is_within_half_a_hundredth() {
+        let ends = [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
+        for micro in (-180_000_000..=180_000_000).step_by(997).chain(ends) {
+            let (sign, degrees, hundredths) = hundredths(micro);
+            assert!(hundredths < 100, "{micro}");
+            let size = i64::from(degrees) * 1_000_000 + i64::from(hundredths) * 10_000;
+            assert!(sign.is_empty() || size != 0, "{micro}: a signed zero");
+            let shown = if sign == "-" { -size } else { size };
+            assert!((shown - i64::from(micro)).abs() <= 5_000, "{micro}");
+        }
+    }
 }
