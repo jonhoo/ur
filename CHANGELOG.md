@@ -26,6 +26,8 @@ missing below were test builds for the dev kit.
 
 ### Security
 
+- Log the phone's location only to within a kilometre: the logging build's (`ur-logging`) field log, which is fetched from the watch and passed on for analysis, kept each new location to the millionth of a degree, about 10 cm, and so said where its wearer had been to the door. Its `ble: location now` line now has the latitude and longitude to the nearest hundredth of a degree (`59.91, 10.75`), at most 0.8 km off, and so does anything else that comes to log a location. What the watch keeps and uses for the sunrise and the room sensors is as precise as before. Logs from 0.12.2 and earlier still have the old lines: mind that before sharing one (0d2fec4)
+
 ## [0.12.2] - 2026-12-02
 
 The new ideas in it: **Morse notifications**, which you can turn on to
