@@ -1,7 +1,7 @@
 //! Host tests for the firmware's `touch_lock` module: when something
-//! resting on the lit screen locks touch, and what a lockout makes of
-//! each input until the button, or two quiet minutes, end it. `cargo
-//! test` runs them.
+//! resting on the lit screen locks touch, when a burst of touches all
+//! over it does, and what a lockout makes of each input until the
+//! button, or two quiet minutes, end it. `cargo test` runs them.
 
 // Used only by the tests (and the proofs).
 #[path = "../../../src/touch_lock.rs"]
@@ -244,6 +244,353 @@ mod tests {
         assert_eq!(lockout.input(touch(2_000, 20_900)), Verdict::Ignored);
         assert_eq!(lockout.input(tap(20_900 + 10 * 60_000)), Verdict::Lapsed);
     }
+
+    // ==========================================================================
+    // A scattered burst
+    // ==========================================================================
+
+    /// A touch as a field log has it: how long after the burst's first
+    /// it started (ms), where (canvas pixels), and whether it woke the
+    /// screen.
+    type Logged = (u32, i32, i32, bool);
+
+    /// What a [`Burst`] makes of `touches`, asked after each as the UI
+    /// asks, with the first starting at `from_ms`: the first that makes
+    /// them a scattered burst, if any does.
+    fn burst_from(from_ms: u32, touches: &[Logged]) -> Option<Scattered> {
+        let mut burst = Burst::new();
+        touches.iter().find_map(|&(after_ms, x, y, woke)| {
+            burst.touch(from_ms.wrapping_add(after_ms), x, y);
+            if woke {
+                burst.woke();
+            }
+            burst.scattered()
+        })
+    }
+
+    fn burst(touches: &[Logged]) -> Option<Scattered> {
+        burst_from(203_815_710, touches)
+    }
+
+    #[test]
+    fn a_burst_is_four_touches_within_700_ms_half_the_screen_apart() {
+        assert_eq!(BURST_TOUCHES, 4);
+        assert_eq!(BURST_MS, 700);
+        // Of the panel's 80 canvas pixels.
+        assert_eq!(BURST_SPREAD, 40);
+    }
+
+    /// 12-04, the sealed watch being washed. 21:10:11 UTC: five taps in
+    /// the dark, the last of which woke the screen. Its last four alone
+    /// are too close together; the first makes it a burst.
+    #[test]
+    fn the_wash_locks_as_its_last_tap_wakes_the_screen() {
+        let taps = [
+            (0, 18, 73, false),
+            (48, 31, 41, false),
+            (98, 44, 71, false),
+            (146, 69, 44, false),
+            (486, 45, 70, true),
+        ];
+        assert_eq!(burst(&taps[..4]), None, "in the dark");
+        assert_eq!(burst(&taps[1..]), None, "114 px");
+        let scattered = Scattered {
+            touches: 5,
+            spread_px: 176,
+            span_ms: 486,
+        };
+        assert_eq!(burst(&taps), Some(scattered));
+    }
+
+    /// And 21:11:09: four taps, the third waking the screen, so it locks
+    /// at the fourth.
+    #[test]
+    fn the_wash_locks_again_a_tap_after_the_wake() {
+        let taps = [
+            (0, 34, 11, false),
+            (78, 63, 65, false),
+            (312, 49, 66, true),
+            (507, 72, 63, false),
+        ];
+        assert_eq!(burst(&taps[..3]), None);
+        let scattered = burst(&taps).expect("a scattered burst");
+        assert_eq!((scattered.touches, scattered.span_ms), (4, 507));
+        assert_eq!(scattered.spread_px, 193);
+    }
+
+    /// The sealed watch's other scattered bursts that woke its screen
+    /// (0.12.0 to 0.12.2's field logs, UTC), each to the touch that
+    /// locks: several past local midnight, in bed.
+    #[test]
+    fn the_field_logs_scattered_wakes_lock() {
+        let bursts: [&[Logged]; 6] = [
+            // 11-24 22:52:21
+            &[
+                (0, 69, 69, true),
+                (185, 12, 20, false),
+                (322, 62, 68, false),
+                (565, 79, 71, false),
+            ],
+            // 11-24 23:43:11, two swipes among them.
+            &[
+                (0, 37, 9, false),
+                (175, 79, 53, false),
+                (340, 25, 30, true),
+                (506, 2, 13, false),
+            ],
+            // 11-26 08:54:06, the narrowest: 149 px.
+            &[
+                (0, 40, 59, true),
+                (234, 51, 53, false),
+                (439, 31, 19, false),
+                (594, 67, 53, false),
+            ],
+            // 11-28 19:20:46, the last a long press, reported 0.6 s in.
+            &[
+                (0, 76, 9, false),
+                (68, 33, 42, false),
+                (126, 38, 67, true),
+                (389, 42, 11, false),
+            ],
+            // 11-28 23:16:39, the slowest: 662 ms.
+            &[
+                (0, 16, 8, true),
+                (370, 30, 45, false),
+                (477, 41, 70, false),
+                (662, 71, 76, false),
+            ],
+            // 12-01 18:21:10, the first of six taps within a second.
+            &[
+                (0, 72, 5, false),
+                (204, 58, 15, false),
+                (292, 45, 49, true),
+                (623, 43, 9, false),
+            ],
+        ];
+        for touches in bursts {
+            assert_eq!(burst(&touches[..3]), None, "{touches:?}");
+            let scattered = burst(touches).expect("a scattered burst");
+            assert_eq!(scattered.touches, 4, "{touches:?}");
+            assert!(scattered.spread_px >= 147, "{touches:?}");
+        }
+    }
+
+    /// The wearer tapping fast stays on one spot, and locks nothing,
+    /// though a tap of theirs woke the screen: 11-30, four taps in 690
+    /// ms from the wake; later that minute, eight in a row (never more
+    /// than six within 0.7 s) no more than 11 px apart; and 12-02, six
+    /// in 457 ms, 22 px apart.
+    #[test]
+    fn fast_taps_on_one_spot_never_lock() {
+        let bursts: [&[Logged]; 3] = [
+            &[
+                (0, 33, 8, true),
+                (184, 30, 8, false),
+                (360, 31, 7, false),
+                (690, 31, 5, false),
+            ],
+            &[
+                (0, 34, 8, true),
+                (116, 35, 7, false),
+                (301, 35, 6, false),
+                (379, 34, 6, false),
+                (544, 36, 5, false),
+                (652, 36, 5, false),
+                (807, 35, 6, false),
+                (904, 35, 7, false),
+            ],
+            &[
+                (0, 40, 7, true),
+                (48, 36, 8, false),
+                (78, 43, 6, false),
+                (272, 42, 7, false),
+                (399, 43, 7, false),
+                (457, 41, 7, false),
+            ],
+        ];
+        for touches in bursts {
+            assert_eq!(burst(touches), None, "{touches:?}");
+        }
+        // Nor however many, wherever on the screen the spot is, each
+        // tap as much as 13 canvas pixels (39 px) off it either way.
+        for (x, y) in [(0, 0), (40, 40), (79, 79), (79, 0)] {
+            let taps: Vec<Logged> = (0..50)
+                .map(|i| {
+                    (
+                        i * 90,
+                        x + (i as i32 % 3 - 1) * 13,
+                        y + (i as i32 % 5 - 2) * 6,
+                        true,
+                    )
+                })
+                .collect();
+            assert_eq!(burst(&taps), None, "at ({x},{y})");
+        }
+    }
+
+    /// The widest burst on one spot in the field logs, 28 px (three taps
+    /// and a swipe up from the clock face's top), is well short; 39
+    /// canvas pixels apart is just short, and 40 is a burst.
+    #[test]
+    fn a_burst_must_be_half_the_screen_wide() {
+        let widest = [
+            (0, 38, 7, true),
+            (126, 39, 9, false),
+            (233, 41, 0, false),
+            (272, 41, 8, false),
+        ];
+        assert_eq!(burst(&widest), None);
+        let across = |apart| {
+            burst(&[
+                (0, 20, 40, true),
+                (100, 20, 40, false),
+                (200, 20 + apart, 40, false),
+                (300, 20, 40, false),
+            ])
+        };
+        assert_eq!(across(39), None);
+        assert_eq!(across(40).map(|scattered| scattered.spread_px), Some(120));
+        // Either way, and aslant: 24 across and 32 down are 40 apart.
+        let aslant = [
+            (0, 50, 10, true),
+            (100, 50, 10, false),
+            (200, 26, 42, false),
+            (300, 50, 10, false),
+        ];
+        assert_eq!(
+            burst(&aslant).map(|scattered| scattered.spread_px),
+            Some(120)
+        );
+    }
+
+    /// Scattered touches that come too slowly are no burst: the fourth
+    /// must start within 0.7 s of the first. (The field logs have
+    /// four in 749 ms, one of them pressing a button on the grid.)
+    #[test]
+    fn a_burst_outside_the_window_never_locks() {
+        let over = |ms| {
+            burst(&[
+                (0, 10, 10, true),
+                (200, 70, 70, false),
+                (400, 10, 70, false),
+                (ms, 70, 10, false),
+            ])
+        };
+        assert!(over(700).is_some());
+        assert_eq!(over(701), None);
+        assert_eq!(over(749), None);
+        // Nor do touches a second apart, however many, however far.
+        let slow: Vec<Logged> = (0..20)
+            .map(|i| (i * 1_000, (i as i32 % 2) * 79, (i as i32 % 3) * 39, true))
+            .collect();
+        assert_eq!(burst(&slow), None);
+        // What came before the window isn't part of the burst after it:
+        // three touches of it are still only three.
+        let late = [
+            (0, 0, 0, true),
+            (701, 79, 79, false),
+            (800, 0, 79, false),
+            (900, 79, 0, false),
+        ];
+        assert_eq!(burst(&late), None);
+    }
+
+    /// In the dark (nothing woke the screen), or with the wake too long
+    /// before the burst to be one of its touches, nothing locks.
+    #[test]
+    fn a_burst_without_the_wake_never_locks() {
+        let dark = [
+            (0, 10, 10, false),
+            (100, 70, 70, false),
+            (200, 10, 70, false),
+            (300, 70, 10, false),
+            (400, 40, 40, false),
+            (500, 5, 75, false),
+        ];
+        assert_eq!(burst(&dark), None);
+        // 11-26 15:28:53: four taps 261 px apart, 3.2 s after the tap
+        // that woke the screen.
+        let lit = [
+            (0, 40, 40, true),
+            (3_209, 5, 10, false),
+            (3_400, 75, 70, false),
+            (3_600, 20, 60, false),
+            (3_792, 60, 5, false),
+        ];
+        assert_eq!(burst(&lit), None);
+    }
+
+    /// The button, or a lock, starts the next burst afresh.
+    #[test]
+    fn a_cleared_burst_forgets_its_touches() {
+        let mut burst = Burst::new();
+        assert_eq!(burst, Burst::default());
+        // Nothing to mark, and nothing to find.
+        burst.woke();
+        assert_eq!(burst.scattered(), None);
+        for (i, (x, y)) in [(10, 10), (70, 70), (10, 70)].into_iter().enumerate() {
+            burst.touch(1_000 + 100 * i as u32, x, y);
+            burst.woke();
+        }
+        burst.clear();
+        burst.touch(1_300, 70, 10);
+        assert_eq!(burst.scattered(), None);
+        burst.touch(1_400, 10, 10);
+        burst.touch(1_500, 70, 70);
+        assert_eq!(burst.scattered(), None, "none of these woke it");
+        burst.touch(1_600, 10, 70);
+        burst.woke();
+        assert_eq!(
+            burst.scattered().map(|scattered| scattered.touches),
+            Some(4)
+        );
+    }
+
+    /// The touch task's clock wraps every 49 days: a burst across the
+    /// wrap is one all the same, and a touch that seems to start before
+    /// the one before it (should that ever happen) is no part of it.
+    #[test]
+    fn a_bursts_clock_may_wrap() {
+        let taps = [
+            (0, 18, 73, false),
+            (48, 31, 41, false),
+            (98, 44, 71, false),
+            (146, 69, 44, false),
+            (486, 45, 70, true),
+        ];
+        let expected = burst(&taps);
+        assert!(expected.is_some());
+        for from in [u32::MAX - 486, u32::MAX - 100, u32::MAX, 0] {
+            assert_eq!(burst_from(from, &taps), expected, "from {from}");
+        }
+        let mut burst = Burst::new();
+        burst.touch(5_000, 10, 10);
+        burst.woke();
+        burst.touch(5_100, 70, 70);
+        burst.touch(5_200, 10, 70);
+        burst.touch(4_900, 70, 10);
+        assert_eq!(burst.scattered(), None);
+    }
+
+    /// A touch off the panel (the controller's noise) counts as at its
+    /// edge, rather than wrapping to the far side.
+    #[test]
+    fn a_touch_off_the_panel_is_at_its_edge() {
+        let near = [
+            (0, -200, 5, true),
+            (100, 3, -1_000, false),
+            (200, -1, -1, false),
+            (300, 5, 5, false),
+        ];
+        assert_eq!(burst(&near), None);
+        let far = [
+            (0, 100_000, 0, true),
+            (100, 0, 0, false),
+            (200, 0, 0, false),
+            (300, 0, 0, false),
+        ];
+        assert_eq!(burst(&far).map(|scattered| scattered.spread_px), Some(765));
+    }
 }
 
 /// Kani proofs (`cargo kani` here, one at a time with `--harness`): what
@@ -377,5 +724,78 @@ mod proofs {
                 "an asked-for touch through one"
             );
         }
+    }
+
+    /// Any five touches, anywhere, started at any times, any of them
+    /// waking the screen, asked after each as the UI asks: they're a
+    /// scattered burst only from the fourth on, only with a wake among
+    /// them, only of touches started within [`BURST_MS`], and only when
+    /// they reach [`BURST_SPREAD`] apart (so never on one spot, however
+    /// fast). And nothing overflows.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn only_a_wide_quick_burst_with_a_wake_scatters() {
+        let mut burst = Burst::new();
+        let mut woke = false;
+        // The box all the touches so far started in.
+        let (mut left, mut right, mut top, mut bottom) = (u8::MAX, 0, u8::MAX, 0);
+        for i in 0..5 {
+            let (x, y): (u8, u8) = (kani::any(), kani::any());
+            burst.touch(kani::any(), x.into(), y.into());
+            if kani::any() {
+                burst.woke();
+                woke = true;
+            }
+            (left, right) = (left.min(x), right.max(x));
+            (top, bottom) = (top.min(y), bottom.max(y));
+            let scattered = burst.scattered();
+            if let Some(scattered) = scattered {
+                assert!(woke);
+                assert!(i >= 3);
+                assert!(scattered.touches >= 4 && scattered.touches <= i + 1);
+                assert!(u32::from(scattered.span_ms) <= BURST_MS);
+                assert!(scattered.spread_px >= 120);
+                let (across, down) = (u32::from(right - left), u32::from(bottom - top));
+                assert!(across * across + down * down >= 1_600);
+            }
+            kani::cover!(scattered.is_some() && i == 3, "a burst at its fourth touch");
+            kani::cover!(
+                scattered.is_some_and(|scattered| scattered.touches == 5),
+                "a burst of five"
+            );
+        }
+    }
+
+    /// And the other way: four touches in order within [`BURST_MS`], one
+    /// of them waking the screen, two of them [`BURST_SPREAD`] or more
+    /// apart across the screen or down it, always are one, whenever the
+    /// first started (the touch task's clock may wrap among them).
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn four_quick_touches_far_apart_with_a_wake_scatter() {
+        let mut burst = Burst::new();
+        let from: u32 = kani::any();
+        let woke: u8 = kani::any();
+        kani::assume(woke < 4);
+        let (mut after, mut far) = (0u32, false);
+        let (mut left, mut right, mut top, mut bottom) = (u8::MAX, 0, u8::MAX, 0);
+        for i in 0..4 {
+            let later: u32 = kani::any();
+            kani::assume(later <= BURST_MS);
+            after += later;
+            let (x, y): (u8, u8) = (kani::any(), kani::any());
+            burst.touch(from.wrapping_add(after), x.into(), y.into());
+            if i == woke {
+                burst.woke();
+            }
+            (left, right) = (left.min(x), right.max(x));
+            (top, bottom) = (top.min(y), bottom.max(y));
+            far = right - left >= BURST_SPREAD as u8 || bottom - top >= BURST_SPREAD as u8;
+        }
+        kani::assume(after <= BURST_MS && far);
+        let scattered = burst.scattered();
+        assert!(scattered.is_some_and(|scattered| scattered.touches == 4));
+        kani::cover!(after == BURST_MS, "the slowest burst");
+        kani::cover!(from > u32::MAX - 100, "a burst across the wrap");
     }
 }

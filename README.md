@@ -254,6 +254,10 @@ bar on an edge means there's more that way.
   [D03](#d03-the-screen-went-dark-and-taps-dont-wake-it)).
   A finger that slides first (dragging an alarm's time) and a hold on
   the button grid can stay as long as they like.
+- **Water running over the screen** (washing your hands, or the watch)
+  locks touch the same way: four touches within 0.7 seconds, at least
+  half the screen apart, one of them waking the screen. Tapping one
+  spot, however fast, doesn't.
 - **Media:** double-tap quickly to play or pause, and tap, then tap and
   hold (until the buzz, 0.6 s), for the next track, the second touch
   within 0.3 s of the first tap's lift; a slower second tap wakes a
@@ -576,7 +580,9 @@ with both (a release's notes say which have one side only; see
 ### D03: The screen went dark, and taps don't wake it
 
 Something lay still on the lit screen for 3 seconds (a duvet, a sleeve,
-a finger that forgot itself), and the watch took it for something that
+a finger that forgot itself), or touched it all over as it woke (four
+touches within 0.7 seconds, half the screen apart: running water,
+fabric dragged across), and the watch took it for something that
 isn't you: what such a touch does next is anyone's guess (one switched
 an alarm on, two nights running). So it turned the screen off and
 stopped listening to touches, until you press the button; that wakes

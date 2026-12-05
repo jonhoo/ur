@@ -22,7 +22,7 @@ needs nothing special; LFS stores it.
   `glance`, `heart_schedule`, `brightness`, `temperature`, `battery`,
   `game` (the hidden puzzle's rules),
   `snapshot`, `nav`, `day`, `route`, `arrival`, `calendar` (`clock`'s dates), `decimal`, `gesture`,
-  `wake`, `touch_lock` (telling bedding from a finger), `gb`, `phone`,
+  `wake`, `touch_lock` (telling bedding and water from a finger), `gb`, `phone`,
   `gb_buckets` and `sleep_hold` (the activity as
   Gadgetbridge fetches it), `live`, `link`, `buttons`, `qr`, `font`,
   `mcuboot`, `backoff` (retrying sensor setup), `morse` (a
@@ -945,6 +945,16 @@ media: PlayPause on the music screen
   back`. How often it locks by day, and whether a `ui:` line shows the
   wearer pressing the button right after, says whether 3 s is too
   short.
+- **`touch: locked: N touches across M px in K ms`**: the same lockout,
+  for a burst of touches all over the screen that woke it (`touch_lock`'s
+  `Burst`: 4 or more started within 0.7 s, one of them waking the
+  screen, two of them 120 px or more apart; M is the widest pair's
+  distance, in the `touch:` lines' pixels, and K from the first's start
+  to the last's): water, or fabric dragged across. If the touch that
+  woke the screen is the one that locks, no `ui:` line comes, the
+  screen being off again before the loop looks; otherwise `ui: Off by
+  Tap` (or by whatever the last touch was). A wearer pressing the
+  button right after one, by day, would say the burst was theirs.
 
 A banner over a screen that's already on isn't a change of screen: its
 `input: Phone(Notification)` line is all there is. Nothing a

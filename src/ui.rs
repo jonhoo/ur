@@ -156,6 +156,9 @@
 //!   [`touch_lock::QUIET_MS`] (see [`crate::touch_lock`], and
 //!   [`App::lock_at`]). A call or a ringing alarm still takes its
 //!   touches.
+//! - Four touches started within 0.7 s ([`touch_lock::BURST_MS`]), far
+//!   apart, one of them waking the screen: water running over it, or
+//!   fabric dragged across. The same (see [`App::lock_scattered`]).
 //! - Turning the wrist to look (see [`crate::glance`]) while the screen is
 //!   off: a glance, just the time in white on black at a low backlight, for
 //!   [`GLANCE_TIME`]; while a timer runs, the time a size smaller, with
@@ -926,6 +929,10 @@ pub struct App {
     /// screen, until the button is pressed or two quiet minutes pass
     /// (see [`crate::touch_lock`]).
     touch_lock: touch_lock::Lockout,
+    /// Where and when the last few touches started, and which of them
+    /// woke the screen: a burst of them all over it locks touch too (see
+    /// [`touch_lock::Burst`], and [`App::lock_scattered`]).
+    burst: touch_lock::Burst,
     /// What the long press now held on switched, on the alarms' list,
     /// and what it was before: should the hold turn out to be something
     /// resting on the screen, the switch is put back (see
@@ -1046,6 +1053,7 @@ impl App {
             ha_presses: heapless::Vec::new(),
             holding: false,
             touch_lock: touch_lock::Lockout::new(),
+            burst: touch_lock::Burst::new(),
             quick_switch: None,
             charged: Charged::None,
             on_charger: false,
@@ -1810,7 +1818,25 @@ impl App {
     }
 
     pub fn on_input(&mut self, event: InputEvent, now: Instant) {
+        // A touch does what it does first, a wake included, and at once:
+        // only then is it asked whether it's the latest of a scattered
+        // burst (see `lock_scattered`). One that touch was already
+        // locked for is no part of any.
+        let lit = self.lit();
+        let heard = !self.touch_lock.locked();
+        let button = matches!(event, InputEvent::Button);
+        let touch = match &event {
+            InputEvent::Touch(touch) => Some(*touch),
+            _ => None,
+        };
         self.input(event, now);
+        if button {
+            // A person is there.
+            self.burst.clear();
+        }
+        if let Some(touch) = touch.filter(|_| heard) {
+            self.lock_scattered(touch, lit, now);
+        }
         // What the input ended (a call, a ringing alarm, the editor), or
         // the screen it woke after the quiet night, may let the full
         // charge's screen show (see `on_charged`): now, rather than a
@@ -2613,6 +2639,68 @@ impl App {
             #[cfg(not(target_os = "none"))]
             crate::ui_loop::sim_log(format!("touch: locked: held still {held_ms} ms"));
         }
+        self.locked_out();
+    }
+
+    /// Whether the screen is lit for a wearer: on, and not for a glance.
+    fn lit(&self) -> bool {
+        self.awake && !self.glancing()
+    }
+
+    /// Locks touch, as a hold held on does (see [`App::lock_touch`]), if
+    /// `touch`, which has just done whatever it does, is the latest of a
+    /// burst of touches all over the screen that has the screen's wake
+    /// among them (see [`touch_lock::Burst`]): water, or fabric, not a
+    /// finger. `lit`: the screen was, before the touch.
+    ///
+    /// The touch that wakes the screen does so as ever, with nothing to
+    /// wait for: what locks is the burst around it, at whichever of its
+    /// touches makes it one. Where that's the waking touch itself (the
+    /// taps before it having done nothing, in the dark), the screen is
+    /// off again before it's drawn.
+    ///
+    /// Not while something has the screen and wants a touch, as for a
+    /// hold (see [`App::lock_at`]).
+    fn lock_scattered(&mut self, touch: crate::touch::Touch, lit: bool, now: Instant) {
+        // The rest of a touch already counted.
+        if touch.is_drag() || touch.gesture == Gesture::Release {
+            return;
+        }
+        self.burst.touch(touch.start_ms, touch.x, touch.y);
+        if !self.lit() {
+            return;
+        }
+        if !lit {
+            self.burst.woke();
+        }
+        if self.grid.held().is_some() || self.ringing_any() || self.takeover {
+            return;
+        }
+        let Some(burst) = self.burst.scattered() else {
+            return;
+        };
+        if self.touch_lock.lock(now.as_millis()) {
+            defmt::info!(
+                "touch: locked: {=u8} touches across {=u16} px in {=u16} ms",
+                burst.touches,
+                burst.spread_px,
+                burst.span_ms
+            );
+            #[cfg(not(target_os = "none"))]
+            crate::ui_loop::sim_log(format!(
+                "touch: locked: {} touches across {} px in {} ms",
+                burst.touches, burst.spread_px, burst.span_ms
+            ));
+        }
+        self.locked_out();
+    }
+
+    /// Touch has just locked (see [`App::lock_touch`], and
+    /// [`App::lock_scattered`]): puts back what the touch that locked it
+    /// switched, and puts the screen out.
+    fn locked_out(&mut self) {
+        // The next burst starts afresh.
+        self.burst.clear();
         if let Some(QuickSwitch { row, timer }) = self.quick_switch.take() {
             match row {
                 // As it was: still running, to ring when it was going
@@ -2678,6 +2766,10 @@ impl App {
         self.glance_wake = false;
         self.last_input = now;
         self.centre_until = tap + CENTRE_AFTER_TOUCH_WAKE;
+        // The latest touch, as nothing followed it: its burst, if what
+        // comes now makes it one, has the wake in it (see
+        // `lock_scattered`).
+        self.burst.woke();
         self.woke_tap = true;
         self.last_tap = Some(tap);
         self.woke_on_charger();

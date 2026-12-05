@@ -1042,6 +1042,111 @@ fn a_ringing_alarm_is_snoozed_through_a_lockout() {
     );
 }
 
+// ==============================================================================
+// Water running over the screen
+// ==============================================================================
+//
+// Washing the sealed watch (0.12.2's field log, 12-04) tapped all over
+// its screen within half a second, twice, and woke it each time. These
+// replay both bursts, tap for tap (where each started, in canvas pixels,
+// for how long, and how long after the one before), and a wearer's fast
+// taps on one spot, which must still work. See `touch_lock::Burst`.
+
+/// 21:10:11 UTC: five taps in 486 ms, 176 px apart. In the dark the
+/// first four did nothing; the fifth woke the screen.
+///
+/// Now that fifth tap locks touch as it wakes the screen, which is off
+/// again before it shows anything, and stays off until the button.
+#[test]
+fn the_wash_locks_touch_as_it_wakes_the_screen() {
+    let log = in_bed(
+        "wash-wake",
+        "connect\n\
+         tap 18,73 9\nwait 48ms\ntap 31,41 9\nwait 62ms\ntap 44,71 21\n\
+         wait 55ms\ntap 69,44 28\nexpect not screen-on\n\
+         wait 321ms\ntap 45,70 9\nexpect not screen-on\n\
+         # Nor does a firm tap wake it now: only the button.\n\
+         wait 2s\ntap 40,40 80\nexpect not screen-on\n\
+         button\nexpect screen-on\nexpect clock\n\
+         # And touch works again.\n\
+         left\nwait 1s\nexpect not clock\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            // (The simulator steps time a frame at a time: 487 for 486.)
+            "touch: locked: 5 touches across 176 px in 487 ms",
+            "touch: unlocked by the button",
+        ],
+        "{log}"
+    );
+}
+
+/// 21:11:09 UTC: four taps in 507 ms, 193 px apart, the third (firm,
+/// 139 ms) waking the screen. The fourth then landed on the lit clock
+/// face, and more after it.
+///
+/// Now the third still wakes the screen, at once, and the fourth locks
+/// touch and puts it out.
+#[test]
+fn the_wash_locks_touch_a_tap_after_the_wake() {
+    let log = in_bed(
+        "wash-after-wake",
+        "connect\n\
+         tap 34,11 32\nwait 74ms\ntap 63,65 28\nexpect not screen-on\n\
+         wait 345ms\ntap 49,66 139\nexpect screen-on\n\
+         wait 113ms\ntap 72,63 57\nexpect not screen-on\n\
+         wait 1s\nleft\nexpect not screen-on\n\
+         button\nexpect screen-on\nexpect clock\n",
+    );
+    assert_eq!(
+        alarm_log(&log),
+        [
+            // (507 on the watch; see above.)
+            "touch: locked: 4 touches across 193 px in 519 ms",
+            "touch: unlocked by the button",
+        ],
+        "{log}"
+    );
+}
+
+/// A wearer tapping fast stays on one spot: a tap that wakes the screen
+/// and five more within half a second of it, a few pixels apart, lock
+/// nothing. Nor do a wake, a swipe to the alarms, and a tap there, as
+/// fast as a hand can: three touches, however far apart.
+#[test]
+fn fast_taps_on_one_spot_lock_nothing() {
+    let log = in_bed(
+        "wash-fast-taps",
+        "tap 40,40 60\nexpect screen-on\n\
+         wait 40ms\ntap 41,40 50\nwait 40ms\ntap 40,42 50\n\
+         wait 40ms\ntap 43,41 50\nwait 40ms\ntap 40,39 50\n\
+         wait 40ms\ntap 42,40 50\nexpect screen-on\n\
+         button\nexpect not screen-on\nwait 1s\n\
+         tap 10,70 60\nexpect screen-on\n\
+         wait 100ms\nleft 70,10\nwait 200ms\ntap 20,40 60\n\
+         expect screen-on\nwait 1s\n",
+    );
+    assert_eq!(alarm_log(&log), [""; 0], "{log}");
+    // Touch still works: the tap opened ALARM 1's editor.
+    assert!(log.contains("ui: Editor by Tap"), "{log}");
+}
+
+/// Scattered taps on a screen the button woke lock nothing: a person
+/// is there. (Only a burst that has the screen's wake by touch in it
+/// does.)
+#[test]
+fn scattered_taps_after_the_button_lock_nothing() {
+    let log = in_bed(
+        "wash-button",
+        "button\nexpect screen-on\n\
+         tap 18,73 9\nwait 48ms\ntap 31,41 9\nwait 62ms\ntap 44,71 21\n\
+         wait 55ms\ntap 69,44 28\nwait 100ms\ntap 45,70 9\n\
+         expect screen-on\n",
+    );
+    assert_eq!(alarm_log(&log), [""; 0], "{log}");
+}
+
 #[test]
 fn a_deliberate_tap_wakes_the_screen_at_once() {
     let dir = out("tap-wake");
