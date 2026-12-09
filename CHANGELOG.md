@@ -26,6 +26,8 @@ missing below were test builds for the dev kit.
 
 ### Fixed
 
+- Keep the clock from jumping back and forth by several seconds on a poor Bluetooth link: the phone reads its clock as it connects, but the time can take up to 20 seconds more to arrive, and the watch set itself back by however long that was, then forward again on the next connection. On the sealed watch, one evening's 25 reconnections moved its clock by up to 15 seconds each way within minutes. The watch now keeps its own time when it's ahead of the phone's by no more than the connection's age (up to 30 seconds), and still takes a time that puts it forward, a time from a phone whose clock was set back further, and every change of time zone. In the logging build's (`ur-logging`) field log, `clock: kept, the phone's time was N s behind` marks each time it was kept (08f2cb4)
+
 ### Security
 
 - Log the phone's location only to within a kilometre: the logging build's (`ur-logging`) field log, which is fetched from the watch and passed on for analysis, kept each new location to the millionth of a degree, about 10 cm, and so said where its wearer had been to the door. Its `ble: location now` line now has the latitude and longitude to the nearest hundredth of a degree (`59.91, 10.75`), at most 0.8 km off, and so does anything else that comes to log a location. What the watch keeps and uses for the sunrise and the room sensors is as precise as before. Logs from 0.12.2 and earlier still have the old lines: mind that before sharing one (0d2fec4)
