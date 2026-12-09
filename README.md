@@ -40,10 +40,11 @@ on top:
 - **Adaptive heart rate:** every 2 to 20 minutes, more often after you
   move, while you sleep, or while it's high, and through hard work with
   your arms (weights, say: eight minutes of ten start it) the sensor
-  stays on until it has a reading, and comes back on a minute and a
-  half after each, since a moving wrist only reads in its pauses; if
-  twenty minutes of it bring no reading, the usual tries take over
-  until one does. A
+  waits for a reading, and comes back on a minute and a half after
+  each, since a moving wrist only reads in its pauses; it waits two and
+  a half minutes at a time, with a minute off before it tries again,
+  and if twenty minutes of it bring no reading, the usual tries take
+  over until one does. A
   walk or a run
   (three minutes of it) is a workout too, but isn't measured through:
   a swinging arm has no pauses, and drowns the pulse. Each try starts once your

@@ -413,7 +413,9 @@ without walking, or (for hard movement) five quiet minutes in a row or
 ten with none of them hard. From 0.12.0-rc.3 only through the second
 kind, an effort; see "Not through walks" below, which the figures here
 are from before. (And after 0.12.2 it rests for a minute and a half
-after each reading: see "Not between an effort's readings".) A moving
+after each reading, and after 0.12.3-rc.1 for a minute in every three
+and a half of a long wait for one: see "Not between an effort's
+readings" and "Not for all of a long wait".) A moving
 wrist only reads in its pauses,
 and a sensor that's already on catches a pause of ~14 s where a session
 needs ~18 s; the sealed watch's logs of 2026-11-07 to 20 held 18 such
@@ -515,10 +517,50 @@ that outlasts the set misses the reading right after it.
 
 The saving is smaller than the readings' share because most of an
 effort's sensor time is the wait for a pause, not the reading: the
-first of the trip's efforts waited 19.5 minutes for one. Ending an
-unread on-period after a minute as well would halve the trip's sensor
-time, and lose a quarter of the pauses that resting alone keeps (TODO;
-see `workout::EFFORT_REST`).
+first of the trip's efforts waited 19.5 minutes for one.
+
+#### Not for all of a long wait
+
+From 2026-12-06 to 09 the sealed watch (0.12.3-rc.1, which rests)
+found five efforts, 139 minutes, and had the sensor on for 5333 s of
+them (64%) for ten readings: the rests saved 900 s at the most. The
+waits that read took 703, 1022, 577, 306 and 128 s, and two ran out
+unread after 1110 s. One of the five was a strength session by the
+training app's record, and read once, after 703 s.
+
+So after 0.12.3-rc.1 the wait for an effort's reading has breaks: the
+sensor is on for two and a half minutes (`workout::EFFORT_WAIT`), off
+for one (`workout::EFFORT_BREAK`), and so on until a reading comes or
+the twenty minutes are up, which are counted by the clock as before
+(so an effort that reads nothing has the sensor on for 15 of them).
+Two and a half minutes because a strength session's pauses come closer
+together than that: replayed with the rest alone, the session of
+2026-11-22 waited 14-140 s for 22 of its 24 readings, so an effort
+that reads as it should never gets to a break. What a break costs is
+the pause that falls in it, at the end of a long wait: a short one is
+read two times in three.
+
+Replayed (`scripts/effort_rest.py --rest 90 --cap 150 --off 60 --trials
+400`, the mean of 400 goes, as where a pause falls in the cycle is
+chance), against the rest alone:
+
+| efforts | sensor, rest alone | with breaks | pauses read, rest alone | with breaks |
+|---|---:|---:|---:|---:|
+| the strength session, 2026-11-22 | 2495 s | 2265 s (9% less) | 21 of 27 | 20.5 |
+| the trip's six, 2026-12-03 and 04 | 7790 s | 6647 s (15% less) | 31 of 38 | 28.2 |
+| 0.12.3-rc.1's five | 5335 s | 4043 s (24% less) | 9 readings | 8.4 |
+
+The last is the one to go by, since its efforts are what the rest
+leaves, nearly all waiting; but its log is rested, with one reading a
+pause, so a reading that the cycle misses there counts as lost though
+the pause may have gone on, and what the sensor would have read later
+isn't in the log to count. A longer break saves more and loses more,
+about evenly (two minutes: 15%, 23% and 34% less sensor, for 20.2, 25.5
+and 7.6); a minute on and a minute off saves 26% and 35% of the first
+two and loses 5 of the strength session's 21 pauses, which is the
+wrong trade for the user's "readings over battery" (see
+`workout::EFFORT_BREAK` for the table, and the TODOs: ending a break
+as the wrist goes calm, and breaks that lengthen).
 
 The logging build's longer sessions (0.11.0 to 0.11.3-rc.2, ~2 mAh a
 day) are gone; it still logs the accelerometer's samples through every

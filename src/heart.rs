@@ -32,7 +32,8 @@
 //! - through a workout of hard work (an effort; see [`crate::workout`],
 //!   and "Through a workout" below), until it reads, and again a minute
 //!   and a half after each reading: a moving wrist reads in its pauses,
-//!   and only a sensor that's already on catches those. Not through a
+//!   and only a sensor that's already on catches those. (With a minute
+//!   off after every two and a half of waiting for one.) Not through a
 //!   walk, which has none: the schedule carries on;
 //!
 //! but never on the charger (see `heart_schedule`'s "The charger"): no
@@ -80,28 +81,49 @@ fn watching() -> bool {
 }
 
 /// Whether a workout, and nothing else, keeps the sensor on: an effort
-/// that still reads, and isn't resting after a reading (see [`through`]).
-/// So a reading ends it: the session that an effort alone kept on is
-/// over at its first, as the schedule's are.
+/// that still reads, and is neither resting after a reading nor taking a
+/// break from waiting for one (see [`through`]). So a reading ends it, as
+/// does a wait that has lasted long enough: the session that an effort
+/// alone kept on is over at its first reading, as the schedule's are, or
+/// `workout::EFFORT_WAIT` after the sensor came on for it.
 fn held() -> bool {
-    !crate::heart_reading::watching() && through() == Through::On
+    held_for().is_some()
+}
+
+/// For how many seconds the sensor has been on for the reading that an
+/// effort, and nothing else, keeps it on for now (see [`held`]), over
+/// this on-period and the ones before it of the same wait.
+fn held_for() -> Option<u32> {
+    match through() {
+        Through::On(lit) if !crate::heart_reading::watching() => Some(lit),
+        _ => None,
+    }
 }
 
 /// What the effort under way, if there is one, asks of the sensor: on
-/// until it reads, off for a while after a reading (see "Between an
-/// effort's readings" below), or nothing, if it has read nothing for
-/// [`crate::workout::EFFORT_DRY`] (see "An effort that reads nothing").
+/// until it reads or has waited long enough, off for a while after a
+/// reading (see "Between an effort's readings" below) or after such a
+/// wait (see "The wait for an effort's reading"), or nothing, if it has
+/// read nothing for [`crate::workout::EFFORT_DRY`] (see "An effort that
+/// reads nothing").
 /// Asked afresh wherever it matters, like [`effort`], and worked out from
-/// the latest reading alone, whichever session took it: a session an
-/// effort kept on ends as this stops being [`Through::On`], and a reading
-/// from any session starts the rest, or makes a dry effort one that
-/// reads again.
+/// the effort's start and the latest reading alone, whichever session
+/// took it: a session an effort kept on ends as this stops being
+/// [`Through::On`], and a reading from any session starts the rest, or
+/// makes a dry effort one that reads again.
 fn through() -> Through {
+    let (since_start, since_reading) = effort_clocks();
+    crate::workout::measured_through(activity::workout(), since_start, since_reading)
+}
+
+/// How long ago (seconds) the latest effort began, and the latest reading
+/// came, if there has been one: what [`through`] goes by.
+fn effort_clocks() -> (u32, Option<u32>) {
     let now = Instant::now();
     let since_start = (now.as_secs() as u32).saturating_sub(activity::effort_since());
     let since_reading = crate::heart_reading::latest()
         .map(|(_, at)| now.saturating_duration_since(at).as_secs() as u32);
-    crate::workout::measured_through(activity::workout(), since_start, since_reading)
+    (since_start, since_reading)
 }
 
 /// Whether the workout under way, if any, is one to measure through: an
@@ -134,7 +156,8 @@ fn effort() -> bool {
 // first minutes of recovery included (an effort only ends some minutes
 // after the wrist lets up). Up to 0.12.2 it simply stayed on, and took
 // every pause, and every two seconds of each; now a reading turns it off
-// for a while (see "Between an effort's readings" below).
+// for a while (see "Between an effort's readings" below), and so does a
+// long wait for one (see "The wait for an effort's reading").
 //
 // Through a walk it doesn't, though it did up to 0.12.0-rc.2: a walk that
 // keeps its pace has no pauses. On the sealed watch (2026-11-23) two
@@ -162,7 +185,8 @@ fn effort() -> bool {
 // days), 36 minutes a day against the walks' 29, under the rules as they
 // are now. (All of it from when the sensor stayed on through an effort's
 // readings too; resting between them, an effort's LED time is half to
-// three quarters of that.)
+// three quarters of that, and with breaks in its long waits a tenth to a
+// quarter less again.)
 // It isn't charged to the schedule's budget beyond one session's worth
 // for the whole of an effort, however many sessions its readings cut it
 // into (`heart_schedule::SESSION_RESERVE`; `heart_task`'s `paid`): the
@@ -194,10 +218,10 @@ fn effort() -> bool {
 //
 // After a reading, from this session or any other, an effort's sensor is
 // off for `workout::EFFORT_REST`, a minute and a half (see there for the
-// replays that chose it), and then on again until the next reading,
-// however long that takes: the waiting for a pause is what the session is
-// for, and is as it was. Nothing keeps track of it but the latest
-// reading's time (see `through`):
+// replays that chose it), and then on again to wait for the next
+// reading: the waiting for a pause is what the session is for (see "The
+// wait for an effort's reading" for how long at a time). Nothing keeps
+// track of it but the latest reading's time (see `through`):
 //
 // - The session that an effort alone kept on ends at its reading, as
 //   `Ended::Measured`, like one of the schedule's: the schedule hears of
@@ -221,15 +245,69 @@ fn effort() -> bool {
 // sensor comes on, the reading, `heart: workout session over after N s`,
 // and `heart: effort read; sensor off for N s`.
 //
+// # The wait for an effort's reading
+//
+// Most of an effort's LED time is waiting, and most of the waiting is in
+// a few long waits: on the sealed watch (0.12.3-rc.1, 2026-12-06 to 09)
+// five efforts had the sensor on for 5333 s of their 139 minutes, for
+// ten readings, after waits of 703, 1022, 577, 306 and 128 s and two of
+// 1110 s that read nothing. One of them was a strength session, and read
+// once. A wrist that hasn't paused for two or three minutes mostly goes
+// on not pausing, and the sensor was on for all of that.
+//
+// So the wait has breaks. From the effort's start, or the end of a rest,
+// the sensor is on for `workout::EFFORT_WAIT`, two and a half minutes,
+// which is longer than a strength session's pauses are apart (see there:
+// an effort that reads as it should never gets to a break), then off for
+// `workout::EFFORT_BREAK`, a minute, then on again, and so on until a
+// reading comes or the effort is given up (below). A pause that falls in
+// a break is lost unless it outlasts it: of the short ones that end a
+// long wait, one in three (see `workout::EFFORT_BREAK` for the replays,
+// and why not a longer break, which would save more).
+//
+// Like the rest, it keeps no state: where a wait is in its cycle follows
+// from how long ago the effort began and the latest reading came (see
+// `workout::measured_through`).
+//
+// - A session that an effort alone kept on, and that has read nothing as
+//   its on-period ends, ends as any watched one does when the watching
+//   stops: out of time, which the schedule takes for a watched session
+//   that came to nothing, neither a reading nor a failure. An on-period
+//   is longer than a session's limit ([`SESSION_LIMIT`], asserted below),
+//   so that end comes at once.
+// - The wait for the next session sleeps out the break, as it does a
+//   rest, and for the same reason doesn't ask the schedule what's due
+//   meanwhile: the effort's own next on-period is a minute off at the
+//   most. (The schedule's calm-seeking starts twenty minutes after a
+//   reading, and by then the effort is its own again.)
+// - A reading from any session ends the wait: someone's look at the
+//   clock face is measured for at once, break or no break, and if it
+//   reads, the rest runs from that reading and a new wait from the
+//   rest's end. A look that reads nothing leaves the cycle where it was.
+// - A session that found no skin is looked for again after
+//   [`WORKOUT_RETRY`] if the on-period lasts that long, and as the next
+//   one starts if not.
+// - The budget is charged as before: one session's worth for the whole
+//   effort, over however many sessions its readings and its breaks cut
+//   it into (`heart_task`'s `paid`).
+//
+// What a field log shows of it: `heart: workout session (Effort)` as the
+// sensor comes on, `heart: workout session over after N s` with `N` at
+// `workout::EFFORT_WAIT` or so, `heart: effort unread for N s; sensor off
+// for M s` (`N` from the effort's start or its last reading, so it grows
+// from one break to the next), and the session's own `heart: no reading
+// after N s`.
+//
 // # An effort that reads nothing
 //
-// Through an effort that has no pauses the sensor is on for nothing:
-// forty minutes of shopping on the sealed watch (2026-11-24) took 30.8
-// to its first reading. So the sensor waits for a reading only so long:
-// `workout::EFFORT_DRY` after the effort began or last read, whichever is
-// later, the session ends as any watched one does when the watching
-// stops, out of time, which the schedule takes for a watched session
-// that came to nothing, neither a reading nor a failure. (Or as
+// Through an effort that has no pauses the sensor is on for nothing,
+// breaks or no breaks: forty minutes of shopping on the sealed watch
+// (2026-11-24) took 30.8 to its first reading. So the sensor waits for a
+// reading only so long: `workout::EFFORT_DRY` after the effort began or
+// last read, whichever is later, by the clock (so after 13.5 to 15
+// minutes of LED, not 20), the session ends as it does for a break, out
+// of time, which the schedule takes for a watched session that came to
+// nothing, neither a reading nor a failure. (Or as
 // `Ended::Faded`, should someone's look at the clock face have read in it
 // that long ago: the schedule heard of that reading as of when it came,
 // `Schedule::read_earlier`.)
@@ -251,13 +329,19 @@ fn effort() -> bool {
 // In the logging build, such a session's samples are logged for its first
 // [`WORKOUT_TRACE_CHECKS`] seconds only: an hour of them would be ~330 KB
 // of a ~3 MB log that holds four or five days. Each window's verdict (at `debug`)
-// and every reading are logged throughout. (Each session after a rest
-// counts its seconds afresh, so an effort that reads every couple of
-// minutes logs all its samples: its sensor is on for that much less.)
+// and every reading are logged throughout. (The seconds are counted
+// over a wait's on-periods, breaks left out, so a long wait logs no more
+// samples than it did as one session; and each wait after a rest counts
+// afresh, so an effort that reads every couple of minutes logs all its
+// samples: its sensor is on for that much less.)
 
 // The hand-over has no gap only if the schedule is seeking calm by the
 // time an effort's session gives up (see "An effort that reads nothing").
 const _: () = assert!(crate::workout::EFFORT_DRY >= heart_schedule::SEEK_AFTER);
+// A session that an effort's on-period kept on ends with it, and not some
+// seconds later, as a session short of its limit would (see "The wait for
+// an effort's reading").
+const _: () = assert!(crate::workout::EFFORT_WAIT as u64 > SESSION_LIMIT.as_secs());
 
 /// How long after a workout's session found no skin (or lost the sensor)
 /// to look again, while the workout lasts. A watch really off the wrist
@@ -267,8 +351,10 @@ const _: () = assert!(crate::workout::EFFORT_DRY >= heart_schedule::SEEK_AFTER);
 /// workout.
 const WORKOUT_RETRY: u8 = 120;
 
-/// Level checks (seconds) of a workout's session whose samples the
-/// logging build logs (see "Through a workout" above).
+/// Seconds of sensor, in an effort's wait for a reading, whose samples
+/// the logging build logs (see "An effort that reads nothing" above):
+/// over all the wait's on-periods, as `workout::measured_through` counts
+/// them.
 ///
 /// TODO: with a reference worn alongside (a chest strap, or the Garmin
 /// again), whole walks of samples would be what a motion-aware estimator
@@ -854,7 +940,15 @@ pub async fn heart_task(i2c: Device) {
             // this, and so does the charger; an effort that ends
             // meanwhile is found over when the rest is, which is soon
             // enough for a schedule that had nothing due.
-            if let Through::Resting(left) = through() {
+            //
+            // Nor while its sensor takes a break from a wait that has read
+            // nothing (see "The wait for an effort's reading"): the
+            // schedule wasn't asked while the sensor stayed on through
+            // such a wait either, and the effort's own next try is a
+            // minute off at the most. Once the reading is so late that
+            // the schedule would take any calm moment, the effort is dry,
+            // and this isn't reached.
+            if let Through::Resting(left) | Through::Break(left) = through() {
                 due_since = None;
                 let wait = if maybe_lit { 1 } else { left };
                 select(Timer::after_secs(u64::from(wait)), WAKE.wait()).await;
@@ -1127,7 +1221,12 @@ pub async fn heart_task(i2c: Device) {
         // (see "An effort that reads nothing"): said once, as the session
         // it kept on ends, and again only if a reading has put the sensor
         // back on for it since. The schedule's own sessions through such
-        // an effort end here too, unread, and say nothing.
+        // an effort end here too, unread, and say nothing. (An effort
+        // whose twenty minutes run out during a break has no session
+        // ending then: the first of the schedule's through it says so
+        // instead, as it ends. With the on-period and the break as long
+        // as they are, that doesn't come up: the twenty minutes end as
+        // an on-period does, or in one.)
         let through = through();
         let unread = self::effort() && through == Through::No;
         let read = crate::heart_reading::latest().is_some_and(|(_, at)| at >= started);
@@ -1146,6 +1245,20 @@ pub async fn heart_task(i2c: Device) {
         // look's may be part spent: it runs from the reading).
         if let Through::Resting(left) = through {
             info!("heart: effort read; sensor off for {} s", left);
+        }
+        // And one whose sensor has waited long enough for now takes a
+        // break (see "The wait for an effort's reading"): how long the
+        // effort has gone without a reading, from its start or its last
+        // one (the rest after it included, as for the line above that
+        // hands it over), and how long the sensor is off for. Said of
+        // every session that ends in a break, a look's too.
+        if let Through::Break(left) = through {
+            let (since_start, since_reading) = effort_clocks();
+            let unread = since_reading.map_or(since_start, |reading| reading.min(since_start));
+            info!(
+                "heart: effort unread for {} s; sensor off for {} s",
+                unread, left
+            );
         }
         match outcome {
             Ok(Ended::Measured(_) | Ended::Faded) => {}
@@ -1511,7 +1624,9 @@ async fn measure(
     // session (see `WORKOUT_TRACE_CHECKS`), unless someone looks at the
     // clock face, which brings them back for as long as they look. (Asked
     // afresh each time rather than kept: this task's state is static RAM.)
-    let traced = |checks: u8| !(held() && checks >= WORKOUT_TRACE_CHECKS);
+    let traced = || !held_for().is_some_and(|lit| lit >= u32::from(WORKOUT_TRACE_CHECKS));
+    // Whether the last second's did, to say so when they stop.
+    let mut tracing = true;
     // For judging whether the wrist was calm through the session: the level
     // checks so far, and how many found it busy.
     let (mut checks, mut busy) = (0u8, 0u8);
@@ -1540,7 +1655,7 @@ async fn measure(
         // UI loop looks at the charger at least once a second). The last
         // part-second goes into the log, as for any end.
         if on_charger() {
-            if traced(checks) {
+            if traced() {
                 trace_samples(&second);
             }
             return Ok(Ended::Charger(measured));
@@ -1576,7 +1691,7 @@ async fn measure(
         if let Some(ended) = ended {
             // The last part-second too, which holds the end of the last
             // window: without it, a replay is a window short.
-            if traced(checks) {
+            if traced() {
                 trace_samples(&second);
             }
             return Ok(ended);
@@ -1608,13 +1723,16 @@ async fn measure(
             }
             // A workout's session stops logging its samples after a
             // while (and the accelerometer's with them, in the logging
-            // build), and says so once, so that what reads the log knows
-            // the session went on. (`checks` stops counting at 255, so it
-            // passes the limit once.)
-            let traced = traced(checks);
-            if checks == WORKOUT_TRACE_CHECKS && !traced {
+            // build), and says so as it does, so that what reads the log
+            // knows the session went on: in its first second, if an
+            // earlier on-period of the same wait used the time up, and
+            // again after a look at the clock face that brought them
+            // back.
+            let traced = traced();
+            if tracing && !traced {
                 info!("heart: workout session; samples no longer logged");
             }
+            tracing = traced;
             // A workout is awake, so its session's accelerometer samples
             // were wanted (see `heart_task`).
             #[cfg(feature = "field-log")]

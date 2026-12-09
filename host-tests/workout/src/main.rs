@@ -910,8 +910,11 @@ mod tests {
     fn an_effort_rests_after_a_reading_and_then_waits_for_the_next() {
         let effort = Some(Kind::Effort);
         // Unread, the sensor is on from the start.
-        assert_eq!(measured_through(effort, 0, None), Through::On);
-        assert_eq!(measured_through(effort, EFFORT_DRY - 1, None), Through::On);
+        assert_eq!(measured_through(effort, 0, None), Through::On(0));
+        assert_eq!(
+            measured_through(effort, EFFORT_WAIT - 1, None),
+            Through::On(EFFORT_WAIT - 1)
+        );
         // A reading turns it off for `EFFORT_REST`, counted down to the
         // second: the wait is for exactly what's left, never for nothing.
         assert_eq!(
@@ -922,28 +925,86 @@ mod tests {
             measured_through(effort, 600, Some(EFFORT_REST - 1)),
             Through::Resting(1)
         );
-        // Then it's on again, for as long as the next takes: the strength
-        // session's sixteen minutes of waiting included.
+        // Then it's on again, for a wait that starts there.
         assert_eq!(
             measured_through(effort, 600, Some(EFFORT_REST)),
-            Through::On
+            Through::On(0)
         );
-        assert_eq!(measured_through(effort, 3600, Some(16 * 60)), Through::On);
         assert_eq!(
-            measured_through(effort, 3600, Some(EFFORT_DRY - 1)),
-            Through::On
+            measured_through(effort, 3600, Some(EFFORT_REST + EFFORT_WAIT - 1)),
+            Through::On(EFFORT_WAIT - 1)
         );
         // A reading from just before the effort began rests it too: the
-        // heart rate is known. One from long before doesn't.
+        // heart rate is known. One from long before doesn't, and the wait
+        // is from the effort's start.
         assert_eq!(
             measured_through(effort, 10, Some(40)),
             Through::Resting(EFFORT_REST - 40)
         );
-        assert_eq!(measured_through(effort, 10, Some(3600)), Through::On);
+        assert_eq!(measured_through(effort, 10, Some(3600)), Through::On(10));
+        // After such a rest the wait is from the rest's end, the effort's
+        // start being earlier.
+        assert_eq!(
+            measured_through(effort, EFFORT_REST - 30, Some(EFFORT_REST + 10)),
+            Through::On(10)
+        );
         // And one that revives a dry effort starts with a rest.
         assert_eq!(
             measured_through(effort, 4 * 3600, Some(5)),
             Through::Resting(EFFORT_REST - 5)
+        );
+    }
+
+    #[test]
+    fn a_wait_that_reads_nothing_takes_breaks() {
+        let effort = Some(Kind::Effort);
+        let cycle = EFFORT_WAIT + EFFORT_BREAK;
+        // From the effort's start: on for `EFFORT_WAIT`, off for
+        // `EFFORT_BREAK`, counted down to the second, and on again, with
+        // the seconds it has been on going up over the breaks.
+        assert_eq!(
+            measured_through(effort, EFFORT_WAIT, None),
+            Through::Break(EFFORT_BREAK)
+        );
+        assert_eq!(measured_through(effort, cycle - 1, None), Through::Break(1));
+        assert_eq!(
+            measured_through(effort, cycle, None),
+            Through::On(EFFORT_WAIT)
+        );
+        assert_eq!(
+            measured_through(effort, 3 * cycle + 7, None),
+            Through::On(3 * EFFORT_WAIT + 7)
+        );
+        assert_eq!(
+            measured_through(effort, 3 * cycle + EFFORT_WAIT + 7, None),
+            Through::Break(EFFORT_BREAK - 7)
+        );
+        // After a reading the same, from the end of its rest: the
+        // strength session's sixteen minutes without one (870 s of
+        // waiting) had the sensor on for 630 s of them, and on as its
+        // recovery came.
+        let since = |waited| Some(EFFORT_REST + waited);
+        assert_eq!(
+            measured_through(effort, 3600, since(EFFORT_WAIT)),
+            Through::Break(EFFORT_BREAK)
+        );
+        assert_eq!(
+            measured_through(effort, 3600, since(cycle)),
+            Through::On(EFFORT_WAIT)
+        );
+        assert_eq!(
+            measured_through(effort, 3600, Some(16 * 60)),
+            Through::On(630)
+        );
+        // The effort's last second before it's given up is the sensor's,
+        // whichever clock that goes by.
+        assert_eq!(
+            measured_through(effort, EFFORT_DRY - 1, None),
+            Through::On(899)
+        );
+        assert_eq!(
+            measured_through(effort, 3600, Some(EFFORT_DRY - 1)),
+            Through::On(809)
         );
     }
 
@@ -959,7 +1020,7 @@ mod tests {
         for now in 0..seconds {
             let since_reading = readings.last().map(|&at| now - at);
             match measured_through(Some(Kind::Effort), now, since_reading) {
-                Through::On => {
+                Through::On(_) => {
                     let since = *on_since.get_or_insert(now);
                     led += 1;
                     if reads(now, now - since) {
@@ -967,7 +1028,7 @@ mod tests {
                         on_since = None;
                     }
                 }
-                Through::Resting(_) | Through::No => on_since = None,
+                Through::Resting(_) | Through::Break(_) | Through::No => on_since = None,
             }
         }
         (led, readings)
@@ -992,24 +1053,45 @@ mod tests {
     }
 
     #[test]
-    fn a_wrist_that_never_reads_is_waited_on_until_the_effort_is_dry() {
-        // The rest changes nothing for an effort without a pause: the
-        // sensor is on from its start until `EFFORT_DRY`, and then off.
+    fn a_wrist_that_never_reads_is_waited_on_in_turns_until_the_effort_is_dry() {
+        // An effort without a pause: the sensor is on for `EFFORT_WAIT`
+        // in every `EFFORT_WAIT + EFFORT_BREAK` from its start until
+        // `EFFORT_DRY`, fifteen minutes of the twenty, and then off.
         let (led, readings) = run_effort(2 * 3600, |_, _| false);
-        assert_eq!((led, readings.len()), (EFFORT_DRY, 0));
+        let cycle = EFFORT_WAIT + EFFORT_BREAK;
+        let on = (0..EFFORT_DRY).filter(|s| s % cycle < EFFORT_WAIT).count() as u32;
+        assert_eq!((led, readings.len()), (on, 0));
+        assert_eq!(led, 15 * 60);
+        // No on-period is longer than `EFFORT_WAIT`: a wrist that reads
+        // only after that long on (which a pause never takes) never does.
+        let (_, readings) = run_effort(2 * 3600, |_, on_for| on_for >= EFFORT_WAIT);
+        assert_eq!(readings, []);
     }
 
     #[test]
-    fn a_pause_long_after_a_reading_is_caught_by_a_sensor_already_on() {
-        // A reading two minutes in, then nothing until a moment's pause
-        // at sixteen minutes: the sensor has been on, waiting, since the
-        // rest ended, so the pause reads though it lasts a second.
-        let pause = 16 * 60;
+    fn a_pause_long_after_a_reading_is_caught_if_the_sensor_is_on_for_it() {
+        // A reading two minutes in, then nothing until a moment's pause:
+        // the wait began as the rest ended, and the pause reads, though
+        // it lasts a second, if it falls in one of the wait's on-periods.
+        let wait = 120 + EFFORT_REST;
+        let cycle = EFFORT_WAIT + EFFORT_BREAK;
+        let pause = wait + 3 * cycle + 120;
         let (led, readings) = run_effort(pause + 60, |now, _| now == 120 || now == pause);
         assert_eq!(readings, [120, pause]);
-        // On up to the first reading, and from the rest's end to the
-        // second; the run ends in the rest after that.
-        assert_eq!(led, 121 + (pause + 1 - (120 + EFFORT_REST)));
+        // On up to the first reading, and then for three on-periods and
+        // 121 s of a fourth; the run ends in the rest after the second.
+        assert_eq!(led, 121 + 3 * EFFORT_WAIT + 121);
+        // In a break, it isn't read: that's the break's price.
+        let lost = wait + 3 * cycle + EFFORT_WAIT + 30;
+        let (_, readings) = run_effort(lost + 60, |now, _| now == 120 || now == lost);
+        assert_eq!(readings, [120]);
+        // Unless it outlasts the break, and the 12 s that a reading takes
+        // of a sensor that has just come on.
+        let outlasts = |now| (lost..lost + 30 + 13).contains(&now);
+        let (_, readings) = run_effort(lost + 60, |now, on_for| {
+            now == 120 || (outlasts(now) && on_for >= 12)
+        });
+        assert_eq!(readings, [120, wait + 4 * cycle + 12]);
         // A pause that falls within the rest isn't read at all.
         let within = 120 + EFFORT_REST - 1;
         let (_, readings) = run_effort(pause, |now, _| now == 120 || now == within);
@@ -1254,19 +1336,80 @@ mod proofs {
                 assert!(0 < left && left <= EFFORT_REST);
                 assert_eq!(reading + left, EFFORT_REST);
             }
-            (Through::On | Through::No, None) => {}
+            (Through::On(_) | Through::Break(_) | Through::No, None) => {}
             _ => panic!("resting without a fresh reading, or not resting with one"),
         }
         kani::cover!(through == Through::Resting(EFFORT_REST), "a rest begins");
         kani::cover!(through == Through::Resting(1), "a rest's last second");
         kani::cover!(
-            through == Through::On && since_reading.is_some(),
+            through == Through::On(0) && since_reading.is_some(),
             "the sensor is on again after a rest"
         );
         kani::cover!(
             through == Through::Resting(1) && since_start >= EFFORT_DRY,
             "an old effort rests like a young one"
         );
+    }
+
+    /// An effort's sensor is never on for longer than [`EFFORT_WAIT`] at
+    /// a stretch for the effort's sake, nor off for longer than
+    /// [`EFFORT_BREAK`] while it waits: from any effort and any two
+    /// counts of seconds at which the sensor is on, with no reading
+    /// coming, it stays on (counting its seconds) up to the end of the
+    /// on-period and not a second past it; and from any at which it
+    /// takes a break, the break lasts exactly what it says, is never
+    /// nothing or longer than [`EFFORT_BREAK`], and ends with the sensor
+    /// on. Either gives way only to the effort being given up as dry. So
+    /// the break `heart` sleeps out always ends, and this is what bounds
+    /// the LED's share of a wait that reads nothing.
+    #[kani::proof]
+    fn an_effort_waits_for_a_reading_in_turns() {
+        let since_start: u32 = kani::any();
+        let since_reading: Option<u32> = kani::any();
+        // No clock wraps over the seconds looked ahead (136 years in).
+        let ahead = EFFORT_WAIT + EFFORT_BREAK;
+        kani::assume(since_start <= u32::MAX - ahead);
+        kani::assume(since_reading.is_none_or(|reading| reading <= u32::MAX - ahead));
+        let effort = Some(Kind::Effort);
+        // What it is to do `later` seconds on, if no reading comes.
+        let after = |later: u32| {
+            let since_reading = since_reading.map(|reading| reading + later);
+            measured_through(effort, since_start + later, since_reading)
+        };
+        let later: u32 = kani::any();
+        match measured_through(effort, since_start, since_reading) {
+            Through::On(lit) => {
+                // What's left of this on-period.
+                let left = EFFORT_WAIT - lit % EFFORT_WAIT;
+                kani::assume(later <= left);
+                let then = after(later);
+                assert!(
+                    then == Through::No
+                        || (later < left && then == Through::On(lit + later))
+                        || (later == left && then == Through::Break(EFFORT_BREAK))
+                );
+                kani::cover!(lit == 0 && since_reading.is_some(), "a wait begins");
+                kani::cover!(lit >= EFFORT_WAIT, "a later on-period");
+                kani::cover!(
+                    then == Through::Break(EFFORT_BREAK),
+                    "an on-period ends unread"
+                );
+                kani::cover!(then == Through::No, "given up while on");
+            }
+            Through::Break(left) => {
+                assert!(0 < left && left <= EFFORT_BREAK);
+                kani::assume(later <= left);
+                let then = after(later);
+                assert!(
+                    then == Through::No
+                        || (later < left && then == Through::Break(left - later))
+                        || (later == left && matches!(then, Through::On(_)))
+                );
+                kani::cover!(left == EFFORT_BREAK, "a break begins");
+                kani::cover!(left == 1 && matches!(then, Through::On(_)), "a break ends");
+            }
+            Through::Resting(_) | Through::No => {}
+        }
     }
 
     // No proof of `window_means`: that the mean of ten symbolic minutes

@@ -1102,15 +1102,36 @@ Some host-test crates replay decoded logs, to tune against real wrists:
     sensor is off for a minute and a half from it
     (`workout::EFFORT_REST`): `heart: effort read; sensor off for S s`
     after the `over` line, and the next `heart: workout session
-    (Effort)` as it comes on again, to stay on until it reads. So each
+    (Effort)` as it comes on again, to wait for the next. So each
     reading of an effort has `heart: N BPM after S s` (`S` being how
-    long the sensor waited for it), there are no `debug` readings
-    after it, and every session's samples are logged for its first two
-    minutes. A session someone looked at the clock face through, or
-    one of the schedule's, says `sensor off for` too when it ends
-    within a minute and a half of a reading, with what's left of that.
-    `scripts/effort_rest.py` replays the efforts of a log from before
-    this (0.11.3-rc.5 to 0.12.2) with a rest of any length.
+    long the sensor had been on when it came), there are no `debug`
+    readings after it, and every session's samples are logged for its
+    first two minutes. A session someone looked at the clock face
+    through, or one of the schedule's, says `sensor off for` too when
+    it ends within a minute and a half of a reading, with what's left
+    of that. After 0.12.3-rc.1, the wait for a reading has breaks
+    (`workout::EFFORT_WAIT` and `EFFORT_BREAK`): a session that has
+    read nothing after two and a half minutes ends, with `heart:
+    workout session over after 150 s` (or so), `heart: effort unread
+    for N s; sensor off for 60 s`, where `N` counts from the effort's
+    start or its last reading (so 150, 360, 570, … from its start, and
+    240, 450, … after a reading and its rest), and its own `heart: no
+    reading after 150 s`; a minute later, the next `heart: workout
+    session (Effort)`. So how long an effort waited for a reading is
+    the `N` of the last `unread` line before it, a minute's break, and
+    the reading's own `S`; and the sensor's seconds are the `over
+    after` lines'. Samples are logged for the first two minutes of
+    sensor in each wait, over its sessions: a later session of the
+    same wait says `samples no longer logged` in its first second. A
+    look at the clock face that ends in a break says `unread` too,
+    with what's left of the break. The twenty minutes of `left to the
+    schedule` are by the clock, breaks included.
+    `scripts/effort_rest.py` replays the efforts of a log with a rest
+    of any length, and with on-periods and breaks of any length
+    (`--cap`, `--off`): best of a log from before the rest
+    (0.11.3-rc.5 to 0.12.2), which has every reading a sensor that
+    stays on can take; of a later one it can only say which of its
+    readings fewer seconds of sensor would have kept.
 
   So, from a log alone: how many workouts a day and how long; whether a
   known workout was found, and how late; readings an effort, and where
