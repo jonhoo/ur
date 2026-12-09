@@ -840,6 +840,10 @@ async fn serve(
         let _ = OUTBOX.try_send(Outgoing::GpsPower(true));
     };
 
+    // When the link came up, near enough (`serve` starts milliseconds
+    // after it): the earliest the phone can have read its clock for a time
+    // it sends on this connection (see `time_sync`).
+    let connected_at = Instant::now();
     // When the link last carried anything, and whether we've since asked for
     // the idle parameters (see `slow_down`).
     let mut last_traffic = Instant::now();
@@ -1111,8 +1115,19 @@ async fn serve(
                             utc_seconds,
                             offset_minutes,
                         } => {
-                            clock::set(utc_seconds, offset_minutes);
-                            crate::system_off::on_clock_set(utc_seconds.div_euclid(60));
+                            // The message is no older than the link (see
+                            // `time_sync`), so a clock ahead of it by no
+                            // more than that keeps its time. What follows
+                            // goes by the clock as it then is, not by the
+                            // message: a clock that was kept wasn't put
+                            // right, and filed nothing under minutes that
+                            // are yet to come.
+                            let now = clock::sync(
+                                utc_seconds,
+                                offset_minutes,
+                                Instant::now() - connected_at,
+                            );
+                            crate::system_off::on_clock_set(now.div_euclid(60));
                             // A fetch under way began by the clock as it
                             // was: if that was ahead, it mustn't end by
                             // undoing what the line above did.
@@ -1120,7 +1135,7 @@ async fn serve(
                                 fetch: Some(fetch), ..
                             })) = &mut fetching
                             {
-                                fetch.clock_set(utc_seconds.div_euclid(60));
+                                fetch.clock_set(now.div_euclid(60));
                             }
                             info!("ble: time set (UTC offset {} min)", offset_minutes);
                             // Proof that this image can talk to the phone,

@@ -271,7 +271,7 @@ pub fn execute(watch: &mut Watch, line: &str, output: &Output) -> Result<Next, S
             {
                 return Err(format!("{command} {}?", arg(0).unwrap_or_default()));
             }
-            watch.connected = command == "connect";
+            watch.set_connected(command == "connect");
             watch.log(format!("{command}ed"));
             watch.refresh();
         }
@@ -729,18 +729,29 @@ fn gadgetbridge(watch: &mut Watch, line: &str) -> Result<(), String> {
 
     // As `ble`: whoever writes to the UART is the phone.
     if !watch.connected {
-        watch.connected = true;
+        watch.set_connected(true);
         watch.log("connected");
     }
+    // A time is believed as `ble` believes it: one that's behind the
+    // clock by no more than the phone has been connected for may only be
+    // late, and the clock keeps its own (see `time_sync`).
+    let connected_for = watch.connected_for();
     let mut buffer = LineBuffer::new();
     buffer.push(&bytes, |line| match gb::parse(line) {
         Some(Incoming::SetTime {
             utc_seconds,
             offset_minutes,
         }) => {
-            clock::set(utc_seconds, offset_minutes);
-            on_clock_set(utc_seconds);
-            watch.log(format!("time set (UTC offset {offset_minutes} min)"));
+            let now = clock::sync(utc_seconds, offset_minutes, connected_for);
+            on_clock_set(now);
+            if now == utc_seconds {
+                watch.log(format!("time set (UTC offset {offset_minutes} min)"));
+            } else {
+                watch.log(format!(
+                    "time kept, {} s ahead of the phone's (UTC offset {offset_minutes} min)",
+                    now - utc_seconds
+                ));
+            }
             watch.refresh();
         }
         Some(Incoming::Gps {

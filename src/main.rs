@@ -34,7 +34,8 @@
 //! - [`ble`] / [`gb`] / [`link`]: Bluetooth, speaking Gadgetbridge's Bangle.js
 //!   protocol, and keeping its link working.
 //! - [`clock`] / [`geo`] / [`sun`]: wall-clock time and location, both from
-//!   the phone, and the sunrise/sunset derived from them.
+//!   the phone, and the sunrise/sunset derived from them; [`time_sync`]:
+//!   which of the phone's times to believe, as they can arrive late.
 //! - [`temperature`] / [`aranet`] / [`bthome_sensor`]: the room's
 //!   temperature for the clock face, from a nearby room sensor (an Aranet4
 //!   air monitor, or a BTHome thermometer; their readings get a screen of
@@ -143,6 +144,7 @@ mod sun;
 mod system_off;
 mod temperature;
 mod themes;
+mod time_sync;
 mod touch;
 mod touch_lock;
 mod ui;

@@ -145,6 +145,8 @@ mod sun;
 mod temperature;
 #[path = "../../src/themes/mod.rs"]
 mod themes;
+#[path = "../../src/time_sync.rs"]
+mod time_sync;
 #[path = "../../src/unpaired.rs"]
 #[allow(dead_code)]
 mod unpaired;

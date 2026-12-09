@@ -2300,6 +2300,66 @@ fn activity_fetch_after_minute_samples() {
     );
 }
 
+/// A time that arrives late (`time_sync`): Gadgetbridge reads its clock
+/// when the link comes up, and on a poor link the message takes a while.
+/// One that's behind the clock by no more than the phone has been
+/// connected for leaves the clock alone, though its time zone is taken;
+/// one that's further behind than that sets the clock back, as does any
+/// that's behind by more than half a minute, and one that's ahead always
+/// sets it forward.
+#[test]
+fn a_late_time_keeps_the_clock() {
+    let dir = out("late-time");
+    let script = dir.join("script.txt");
+    std::fs::create_dir_all(&dir).expect("the target dir is writable");
+    // 2026-11-10 15:00 UTC.
+    let t0: i64 = 1_794_150_000;
+    let set_time = |utc: i64, zone: &str| format!("gb setTime({utc});E.setTimeZone({zone})\n");
+    // The first time, on connecting.
+    let mut text = set_time(t0, "1.0");
+    // 15:05: a poor link drops, and the next takes 15 s to carry the
+    // time, read off the phone's clock 12 s ago.
+    text += "wait 285s\ndisconnect\nconnect\nwait 15s\n";
+    text += &set_time(t0 + 300 - 12, "1.0");
+    // 15:06: the same again, from a phone that's since changed time zone.
+    text += "wait 45s\ndisconnect\nconnect\nwait 15s\n";
+    text += &set_time(t0 + 360 - 12, "2.0");
+    // 15:07: a good link's message, 2 s after the connect, from a phone
+    // whose clock is 12 s behind the watch's: it's the watch that's wrong.
+    text += "wait 58s\ndisconnect\nconnect\nwait 2s\n";
+    text += &set_time(t0 + 420 - 12, "2.0");
+    // A minute on (by the clock just set), still connected: the phone's
+    // clock is set back by 40 s, more than any message is late; then by
+    // another 20 s, which the watch can't tell from a late message until
+    // the phone next connects; then forward by 5 s.
+    let now = t0 + 420 - 12 + 60;
+    text += "wait 1m\n";
+    text += &set_time(now - 40, "2.0");
+    text += &set_time(now - 60, "2.0");
+    text += &set_time(now - 40 + 5, "2.0");
+    std::fs::write(&script, text).expect("the target dir is writable");
+    let (ok, log) = run(script.to_str().expect("UTF-8"), &[]);
+    assert!(ok, "{log}");
+    let times: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.find("time ").map(|at| &line[at..]))
+        .filter(|line| line.starts_with("time set") || line.starts_with("time kept"))
+        .collect();
+    assert_eq!(
+        times,
+        [
+            "time set (UTC offset 60 min)",
+            "time kept, 12 s ahead of the phone's (UTC offset 60 min)",
+            "time kept, 12 s ahead of the phone's (UTC offset 120 min)",
+            "time set (UTC offset 120 min)",
+            "time set (UTC offset 120 min)",
+            "time kept, 20 s ahead of the phone's (UTC offset 120 min)",
+            "time set (UTC offset 120 min)",
+        ],
+        "{log}"
+    );
+}
+
 /// A phone whose clock was 3 hours ahead (`gb_buckets`' "A clock put
 /// right"): it sets the watch's to 18:00 (really 15:00), fetches at
 /// 18:10, puts its own clock right and the watch's back to 15:10, then

@@ -160,7 +160,11 @@ rest of the line is taken as it is (no quoting, no `#` comments), and
 must be ISO-8859-1, as on the wire: escape anything else as
 Gadgetbridge does (`\u20ac`). The first `gb` connects the phone, as
 its first write does on the watch. `gadgetbridge.txt` replays one of
-each kind.
+each kind. A `setTime` is believed as the watch believes it
+(`src/time_sync.rs`): one that's behind the clock by no more than the
+phone has been connected for (and half a minute) may only have arrived
+late, and logs `time kept` rather than `time set`; `time` always sets
+the clock.
 
 ```text
 gb setTime(1794150000);E.setTimeZone(1.0);

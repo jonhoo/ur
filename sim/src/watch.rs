@@ -79,6 +79,10 @@ pub struct Watch {
 
     // What the Bluetooth task would tell it (see `publish`).
     pub connected: bool,
+    /// Since when the phone has been connected (see
+    /// [`Watch::set_connected`]), for the times it sends (see
+    /// `time_sync`).
+    connected_at: Option<Instant>,
     pub unpaired: Option<Unpaired>,
     pub passkey: Option<u32>,
     pub update_progress: Option<u8>,
@@ -146,6 +150,7 @@ impl Watch {
             temperature: 31,
             daytime: None,
             connected: false,
+            connected_at: None,
             unpaired: None,
             passkey: None,
             update_progress: None,
@@ -231,6 +236,9 @@ impl Watch {
         self.started = false;
         self.next_tick = Instant::now() + ui_loop::TICK;
         self.timer = None;
+        // A reset drops the link, and the phone connects again: on the new
+        // clock, as `Instant`s from before the restart mean nothing now.
+        self.connected_at = self.connected.then(Instant::now);
         self.log("booted");
         if let (true, Some((utc, offset, _)), Some(off_for)) =
             (self.connected, self.phone_time.take(), off_for)
@@ -244,6 +252,20 @@ impl Watch {
 
     pub fn log(&self, message: impl AsRef<str>) {
         log(message);
+    }
+
+    /// The phone connects, or disconnects.
+    pub fn set_connected(&mut self, connected: bool) {
+        self.connected = connected;
+        self.connected_at = connected.then(Instant::now);
+    }
+
+    /// How long the phone has been connected, as `ble` knows it when a
+    /// time arrives. (Nothing, for one that isn't: `gb` connects it
+    /// first.)
+    pub fn connected_for(&self) -> Duration {
+        self.connected_at
+            .map_or(Duration::from_ticks(0), |at| Instant::now() - at)
     }
 
     // ==========================================================================

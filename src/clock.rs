@@ -2,11 +2,16 @@
 //!
 //! The watch has no battery-backed RTC, so after every boot it knows only
 //! time-since-boot until the phone tells it the time (Gadgetbridge sends UTC
-//! and the UTC offset on every connect and when the phone's time zone
-//! changes; see [`crate::gb`]). We then remember "at uptime X, it was UTC
+//! and the UTC offset on every connect and when the phone's clock or time
+//! zone is set; see [`crate::gb`]). We then remember "at uptime X, it was UTC
 //! time Y, in offset Z" and derive the time from the RTC-driven uptime from
 //! then on. Between syncs, accuracy is that of the 32.768 kHz crystal
 //! (±20 ppm, i.e. under 2 s/day).
+//!
+//! Not every message moves the clock: one may arrive many seconds after
+//! the phone read its clock for it, so a time that's behind ours by no
+//! more than it can have been on its way leaves ours as it is ([`sync`],
+//! by [`crate::time_sync`]'s rule).
 //!
 //! The time also survives resets that keep power on (reflashing, watchdog,
 //! panics): [`checkpoint`] saves it once a second in RAM that startup doesn't
@@ -22,9 +27,10 @@ use core::cell::Cell;
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_time::Instant;
+use embassy_time::{Duration, Instant};
 
 pub use crate::calendar::DateTime;
+use crate::time_sync::{self, Verdict};
 
 #[derive(Clone, Copy)]
 struct Sync {
@@ -37,6 +43,46 @@ struct Sync {
 
 static SYNC: Mutex<CriticalSectionRawMutex, Cell<Option<Sync>>> = Mutex::new(Cell::new(None));
 
+/// Takes a time from the phone, from a message that arrived
+/// `connected_for` after its connection began: sets the clock to it,
+/// unless the clock is ahead of it by no more than the message can be late
+/// (see [`crate::time_sync`]), in which case only the UTC offset is taken.
+/// Returns the UTC second the clock reads afterwards, for what follows the
+/// clock (the activity sync's "a clock put right").
+pub fn sync(utc_seconds: i64, offset_minutes: i16, connected_for: Duration) -> i64 {
+    let connected_s = connected_for.as_secs();
+    match time_sync::judge(now_utc_seconds(), utc_seconds, connected_s) {
+        Verdict::Take => set(utc_seconds, offset_minutes),
+        Verdict::Keep { ahead_s } => {
+            // In place of `set`'s "was off by": the same number, were the
+            // message on time, so the log still shows how the two clocks
+            // compare at every sync, and how long the message may have
+            // taken.
+            defmt::info!(
+                "clock: kept, the phone's time was {=u64} s behind, {=u64} s into the connection",
+                ahead_s,
+                connected_s
+            );
+            // The offset is the phone's whenever it says: a late message
+            // names the right time zone all the same. `at` and
+            // `utc_seconds` stay, so the time doesn't move.
+            SYNC.lock(|cell| {
+                if let Some(sync) = cell.get() {
+                    cell.set(Some(Sync {
+                        offset_minutes,
+                        ..sync
+                    }));
+                }
+            });
+            log_now();
+        }
+    }
+    now_utc_seconds().unwrap_or(utc_seconds)
+}
+
+/// Sets the clock, whatever it read before: for a time that isn't a
+/// message from the phone (the one resumed after a reset, the
+/// simulator's), and for [`sync`].
 pub fn set(utc_seconds: i64, offset_minutes: i16) {
     // How far off we were shows crystal drift between syncs, and how much a
     // reset (e.g. a reflash, which halts the core) set us back.

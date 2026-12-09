@@ -21,7 +21,8 @@ needs nothing special; LFS stores it.
   (`ppg`, `sleep`, `stages`, `alarm`, `aranet` and `bthome_sensor`,
   `glance`, `heart_schedule`, `brightness`, `temperature`, `battery`,
   `game` (the hidden puzzle's rules),
-  `snapshot`, `nav`, `day`, `route`, `arrival`, `calendar` (`clock`'s dates), `decimal`, `gesture`,
+  `snapshot`, `nav`, `day`, `route`, `arrival`, `calendar` (`clock`'s dates),
+  `time_sync` (which of the phone's times `clock` believes), `decimal`, `gesture`,
   `wake`, `touch_lock` (telling bedding and water from a finger), `gb`, `phone`,
   `gb_buckets` and `sleep_hold` (the activity as
   Gadgetbridge fetches it), `live`, `link`, `buttons`, `qr`, `font`,
