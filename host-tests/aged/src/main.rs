@@ -651,11 +651,16 @@ mod tests {
     #[test]
     fn it_starts_as_all_zeros() {
         // So the static it's in stays out of `.data`, whose initial
-        // values take flash (5 KB of it, for the history).
-        let aged = Aged::<11>::new();
+        // values take flash (5 KB of it, for the history). Read from a
+        // static, as the firmware has it, and not from a local: `Hour`
+        // has a padding byte, which a local leaves uninitialised, and
+        // the coverage build's stack once put garbage there (verify.yml
+        // on v0.12.3-rc.2). A static's initial value is laid out by the
+        // compiler, padding included.
+        static AGED: Aged<11> = Aged::new();
         let bytes = unsafe {
             // SAFETY: plain integers, read as bytes for their size.
-            std::slice::from_raw_parts((&raw const aged).cast::<u8>(), size_of::<Aged<11>>())
+            std::slice::from_raw_parts((&raw const AGED).cast::<u8>(), size_of::<Aged<11>>())
         };
         assert!(bytes.iter().all(|&byte| byte == 0));
         // And small: 8 bytes an hour, and 24 more.
