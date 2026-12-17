@@ -825,6 +825,29 @@ defmt-print -e ur-logging-0.9.0.elf < logs/field-log-0.9.0.defmt \
   | python3 -I scripts/expand_log.py > decoded.log
 ```
 
+To set up a computer for this, from a checkout of this repository:
+
+- **The tools.** `bleak` (in a venv: `python3 -m venv tmp/venv &&
+  tmp/venv/bin/pip install bleak`, then run the scripts with
+  `tmp/venv/bin/python`) and `defmt-print` (`cargo install
+  defmt-print`). On Linux, Bluetooth goes through BlueZ.
+- **The ELF.** It must be the exact build that wrote the log. For a
+  release, that's the `ur-logging-<version>.elf` among its assets (`gh
+  release download v<version> -R jonhoo/ur -p
+  'ur-logging-<version>.elf'`). For your own build, use the one
+  `scripts/package.py` keeps next to the package. `fetch-log.py` writes
+  one file per firmware version found in the log, so a log that spans
+  an update needs each version's ELF.
+- **Pairing, once per computer.** The watch only serves its log to a
+  device paired with the passkey it shows. In `bluetoothctl`: `agent
+  KeyboardOnly`, `default-agent`, `scan on` until the watch shows up
+  (its address is the `<MAC>` above), `pair <MAC>`, then type the
+  passkey the watch shows. If the watch says NOT PAIRED or PAIRING
+  LOST, see the README's C01 and C02.
+- **Connections.** The watch takes two at a time, the phone and one
+  computer, so the phone can stay connected. If a fetch can't connect,
+  something else holds the second slot (see the README's B05).
+
 The first fetch from a watch reads all of it (a few minutes); later
 ones read only the sectors written since, from a cache of what was fetched
 before (`--cache`, by default under `~/.cache/ur/field-log/`), so they take
