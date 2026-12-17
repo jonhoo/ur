@@ -14,7 +14,10 @@ mod ppg;
 #[allow(dead_code)]
 mod heart_schedule;
 
-use ppg::{Consensus, Conversions, Ppg, Rejection};
+use ppg::{Consensus, Conversions, Ppg, Rate, Rejection};
+
+/// The sample rate the synthetic sensor converts at.
+const RATE: &Rate = &Rate::HZ_27;
 
 // ==============================================================================
 // Synthetic signals
@@ -112,13 +115,13 @@ struct Poll {
 }
 
 /// Polls as the firmware would make them: the HRS3300 converts on its own
-/// oscillator (nominally every `ppg::NOMINAL_PERIOD_US`, up to 5% off),
+/// oscillator (nominally every `RATE`'s period, up to 5% off),
 /// each result quantised and clipped to 14 bits; the firmware polls every
 /// 10 ms with some jitter, occasionally late, and occasionally reads a
 /// result mid-update.
 fn generate_with_beats(s: &Scenario) -> (Vec<Poll>, Vec<f64>) {
     let mut rng = Rng::new(s.seed);
-    let conversion_s = f64::from(ppg::NOMINAL_PERIOD_US) / 1e6
+    let conversion_s = f64::from(RATE.period_us) / 1e6
         * (1.0 + 2.0 * OSCILLATOR_TOLERANCE * (rng.uniform() - 0.5));
     let first_conversion_s = rng.uniform() * conversion_s;
     let drift_phase = rng.uniform() * 6.3;
@@ -258,8 +261,8 @@ struct Outcome {
 /// have); without, none does, as before calm pairs. Strong pairs count
 /// either way, as on any wrist that isn't stepping.
 fn run(polls: &[Poll], gate: impl Fn(f64) -> bool, pairs: bool) -> Outcome {
-    let mut conversions = Conversions::new();
-    let mut ppg = Ppg::new();
+    let mut conversions = Conversions::new(RATE.period_us);
+    let mut ppg = Ppg::new(RATE);
     let mut consensus = Consensus::new();
     let mut outcome = Outcome::default();
     for poll in polls {
@@ -503,7 +506,7 @@ fn garbage() -> Vec<(String, Scenario)> {
 /// What the firmware's accelerometer veto does: a window is only used if
 /// no movement overlapped it.
 fn accelerometer_gate(s: &Scenario) -> impl Fn(f64) -> bool + Copy + '_ {
-    let window_s = ppg::WINDOW as f64 / f64::from(ppg::SAMPLE_HZ);
+    let window_s = RATE.window as f64 * f64::from(RATE.period_us) / 1e6;
     move |t| {
         s.motion
             .iter()
@@ -622,7 +625,7 @@ enum Verdict {
 /// firmware would have judged it, and whether the wrist was calm (at most
 /// `CALM`) through it.
 fn windows(session: &Recorded) -> Vec<(usize, Verdict, bool)> {
-    let mut ppg = Ppg::new();
+    let mut ppg = Ppg::new(RATE);
     let mut verdicts = Vec::new();
     for (i, &sample) in session.samples.iter().enumerate() {
         let Some(verdict) = ppg.push(sample) else {
@@ -1188,7 +1191,7 @@ mod tests {
             };
             // The same draw `generate` makes first.
             let mut rng = Rng::new(scenario.seed);
-            let truth = f64::from(ppg::NOMINAL_PERIOD_US)
+            let truth = f64::from(RATE.period_us)
                 * (1.0 + 2.0 * OSCILLATOR_TOLERANCE * (rng.uniform() - 0.5));
             let measured = f64::from(run(&generate(&scenario), no_gate, true).period_us);
             assert!(
@@ -1201,9 +1204,9 @@ mod tests {
     /// Repeated values (a flat stretch) still count as conversions.
     #[test]
     fn repeats_are_inferred() {
-        let mut conversions = Conversions::new();
+        let mut conversions = Conversions::new(RATE.period_us);
         let mut emitted = Vec::new();
-        let period = u64::from(ppg::NOMINAL_PERIOD_US);
+        let period = u64::from(RATE.period_us);
         // Conversions 1, 2, 2, 2, 3, polled every 10 ms.
         let value = |t: u64| match t / period {
             0 => 1,
@@ -1404,7 +1407,7 @@ mod tests {
             drift: 0.0,
             ..Scenario::pulse(70.0, 3)
         };
-        let mut conversions = Conversions::new();
+        let mut conversions = Conversions::new(RATE.period_us);
         let mut pulse = Recorded {
             samples: Vec::new(),
             ..parse_sessions("1 70 37500.0 none 0 | 0 | background").remove(0)
@@ -1583,7 +1586,7 @@ mod tests {
     ///
     /// TODO: it isn't, so this is ignored (a repro, not a regression test
     /// yet). `Ppg::estimate` holds a window's rate to 40-200 BPM as if
-    /// samples came `NOMINAL_PERIOD_US` apart (`Estimate::bpm`), while
+    /// samples came a rate's nominal period apart, while
     /// `heart` (and `run` here) reads it at the measured period
     /// (`Estimate::bpm_at`). So the range that's read moves with the
     /// oscillator: on one 4% fast, a pulse of 206 BPM reads as 206 (and one
@@ -1663,7 +1666,7 @@ mod tests {
                 ..Scenario::pulse(70.0, 11)
             };
             let polls = generate(&scenario);
-            let mut conversions = Conversions::new();
+            let mut conversions = Conversions::new(RATE.period_us);
             let mut emitted = 0usize;
             let first = polls[0].conversion;
             for poll in &polls {

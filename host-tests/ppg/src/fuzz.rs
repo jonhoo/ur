@@ -1,7 +1,7 @@
 //! Fuzzing, with Bolero: the tests above feed synthetic pulses of known
 //! rates and check what's read; these feed any samples (and any polls,
 //! at any times), and check what the module promises whatever the light
-//! does: no panic, verdicts every [`ppg::ESTIMATE_EVERY`] samples once
+//! does: no panic, verdicts every [`Rate::estimate_every`] samples once
 //! the window is full, rates within the 40–200 BPM reported, the
 //! qualities each verdict is documented with, nothing NaN that isn't
 //! meant to be, and a measured sample period near the datasheet's.
@@ -14,9 +14,13 @@
 //! cargo +nightly bolero test fuzz::any_light_reads_as_a_heart_rate_or_not --engine libfuzzer -T 10min
 //! ```
 
-use super::ppg::{
-    Consensus, Conversions, ESTIMATE_EVERY, Estimate, NOMINAL_PERIOD_US, Ppg, Rejection, WINDOW,
-};
+use super::ppg::{Consensus, Conversions, Estimate, Ppg, Rate, Rejection};
+
+/// The sample rate the light comes at.
+const RATE: &Rate = &Rate::HZ_27;
+const NOMINAL_PERIOD_US: u32 = RATE.period_us;
+const WINDOW: usize = RATE.window;
+const ESTIMATE_EVERY: usize = RATE.estimate_every;
 
 /// The rates the module reports between.
 const RATES: core::ops::RangeInclusive<f32> = 40.0..=200.0;
@@ -25,7 +29,7 @@ const RATES: core::ops::RangeInclusive<f32> = 40.0..=200.0;
 /// at a reported rate, as periodic as `qualities`, and from a light level
 /// that moved by a finite, non-negative fraction.
 fn check(estimate: &Estimate, qualities: core::ops::Range<f32>) {
-    let bpm = estimate.bpm();
+    let bpm = estimate.bpm_at(NOMINAL_PERIOD_US as f32);
     assert!(RATES.contains(&bpm), "{bpm} BPM from {estimate:?}");
     assert!(estimate.period > 0.0, "{estimate:?}");
     // A correlation is at most 1.
@@ -80,7 +84,7 @@ fn any_light_reads_as_a_heart_rate_or_not() {
                 x.max(0.0) as u32
             };
 
-            let mut ppg = Ppg::new();
+            let mut ppg = Ppg::new(RATE);
             let mut consensus = Consensus::new();
             let mut last_verdict: Option<usize> = None;
             for i in 0..samples {
@@ -103,11 +107,15 @@ fn any_light_reads_as_a_heart_rate_or_not() {
                 let reading = match verdict {
                     Ok(estimate) => {
                         check(&estimate, 0.55..1.0 + f32::EPSILON);
-                        consensus.push(estimate.bpm(), calm)
+                        consensus.push(estimate.bpm_at(NOMINAL_PERIOD_US as f32), calm)
                     }
                     Err(Rejection::Faint(estimate)) => {
                         check(&estimate, 0.45..0.6);
-                        consensus.push_faint(estimate.bpm(), calm, calm_bits & 1 != 0)
+                        consensus.push_faint(
+                            estimate.bpm_at(NOMINAL_PERIOD_US as f32),
+                            calm,
+                            calm_bits & 1 != 0,
+                        )
                     }
                     Err(Rejection::Drifting { drift, bpm }) => {
                         assert!(drift > 0.1, "drifting by {drift}");
@@ -158,7 +166,7 @@ fn any_polls_make_conversions_at_the_sensors_pace() {
         .with_type::<(Vec<(u8, u16)>, u8)>()
         .for_each(|(polls, restart)| {
             let nominal = NOMINAL_PERIOD_US as f32;
-            let mut conversions = Conversions::new();
+            let mut conversions = Conversions::new(NOMINAL_PERIOD_US);
             let mut now = 0u64;
             let mut seen = Vec::new();
             let mut emitted = 0usize;

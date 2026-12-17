@@ -59,7 +59,7 @@ use crate::heart_reading::{WAKE, on_charger, publish};
 pub use crate::heart_reading::{wake, worn};
 use crate::heart_schedule::{self, Before, Charger, Outcome, Schedule, Start};
 use crate::i2c::Device;
-use crate::ppg::{Consensus, Conversions, Ppg, Rejection};
+use crate::ppg::{Consensus, Conversions, Ppg, Rate, Rejection};
 use crate::workout::Through;
 
 // ==============================================================================
@@ -465,7 +465,7 @@ const STRONG_STEPLESS_POLLS: u8 = 15;
 const RECHECK_SECS: u32 = 30;
 
 /// Seconds of movement readings kept (one per level check, i.e. a second),
-/// to judge a whole window: an analysis window is ~8 s.
+/// to judge a whole window: an analysis window is ~8 s, at any rate.
 const MOTION_HISTORY: usize = 8;
 
 // ==============================================================================
@@ -495,7 +495,7 @@ const CHIP_ID: u8 = 0x21;
 
 const ENABLE_HEN: u8 = 0x80;
 /// Wait 12.5 ms between conversions (HWT = 0b110). With 25 ms conversions
-/// that's the 37.5 ms period [`ppg::NOMINAL_PERIOD_US`] assumes, ~27 Hz:
+/// that's a 37.5 ms period ([`Rate::HZ_27`]), ~27 Hz:
 /// fine resolution of the beat period (180 BPM is 9 samples), with the LED
 /// off a third of the time. The datasheet doesn't say the LED is off
 /// during the wait, but a dev kit's battery does: its sag at 40 mA is
@@ -542,9 +542,57 @@ const FULL_SCALE: u32 = (1 << 14) - 1;
 /// Far longer than any transfer here takes (8 bytes at 250 kHz: ~0.4 ms).
 const I2C_TIMEOUT: Duration = Duration::from_millis(50);
 
-/// How often to look for a new conversion: several times per 37.5 ms
-/// period, so each is dated to within a few ms (see [`Conversions`]).
-const POLL: Duration = Duration::from_millis(10);
+/// How the sensor is timed: how long a conversion takes, which is how
+/// long the LED is lit for each sample, and the wait after it. Together
+/// they're the sample period, and everything counted in samples follows
+/// from that (see [`Rate`]).
+struct Timing {
+    /// `REG_RES`: the resolution, which sets the conversion's length (see
+    /// [`RES_14_BIT`]).
+    resolution: u8,
+    /// `REG_ENABLE`'s HWT bits: the wait between conversions.
+    wait: u8,
+    /// The sample rate the two make, as `ppg` is told it.
+    rate: &'static Rate,
+    /// How often to look for a new conversion: several times a period,
+    /// so each is dated to within a fraction of it (see [`Conversions`],
+    /// whose every interval is judged against the period).
+    poll: Duration,
+}
+
+/// 25 ms lit of every 37.5 ms.
+const TIMING: Timing = Timing {
+    resolution: RES_14_BIT,
+    wait: ENABLE_HWT_12_5_MS,
+    rate: &Rate::HZ_27,
+    poll: Duration::from_millis(10),
+};
+
+impl Timing {
+    /// Samples per signal-level check: a second's, at the nominal rate.
+    const fn level_check_samples(&self) -> u32 {
+        self.rate.second()
+    }
+
+    /// What `measure` takes for granted of a timing: checked when
+    /// compiling, as the numbers below.
+    const fn check(&self) {
+        let second = self.level_check_samples() as u64;
+        let window = self.rate.window as u64;
+        // A session gives up for want of a window only once several could
+        // have come (the first takes a window's worth of samples, the
+        // rest 2 s each).
+        assert!(heart_schedule::HOPELESS_CHECKS as u64 * second >= window + 5 * 2 * second);
+        // There's room in `measure`'s `second` for a level check's
+        // samples, and the few more a late poll completes.
+        assert!(second as usize + 8 <= SECOND_SAMPLES);
+        // The movement kept, a reading a level check, spans one analysis
+        // window.
+        assert!(MOTION_HISTORY as u64 == window.div_ceil(second));
+        // The sensor is polled several times a conversion.
+        assert!(self.poll.as_micros() * 3 <= self.rate.period_us as u64);
+    }
+}
 
 /// One LED current and gain setting.
 #[derive(Clone, Copy, defmt::Format)]
@@ -602,8 +650,6 @@ const NO_SKIN: u32 = FULL_SCALE / 32;
 /// TODO: check against real off-wrist readings, which depend on ambient
 /// light reaching the sensor.
 const NO_CONTACT: u32 = FULL_SCALE / 64;
-/// Samples per signal-level check: about a second.
-const LEVEL_CHECK_SAMPLES: u32 = 27;
 
 // ==============================================================================
 // What the numbers above promise each other
@@ -643,26 +689,12 @@ const _: () = {
 const _: () = assert!(NO_CONTACT < NO_SKIN && NO_SKIN < WEAK && 2 * WEAK < SATURATED);
 // The budget's reserve is a whole session (see `SESSION_RESERVE`).
 const _: () = assert!(SESSION_LIMIT.as_secs() == heart_schedule::SESSION_RESERVE as u64);
-// A session gives up for want of a window only once several could have
-// come (the first takes a window's worth of samples, the rest 2 s each),
-// and before its time is up.
-const _: () = assert!(
-    heart_schedule::HOPELESS_CHECKS as u64 * LEVEL_CHECK_SAMPLES as u64
-        >= crate::ppg::WINDOW as u64 + 5 * 2 * LEVEL_CHECK_SAMPLES as u64
-);
+// A session gives up for want of a window before its time is up; what
+// that takes of the sensor's timing is in `Timing::check`, with the rest
+// that depends on it. (A second's sum of 18-bit samples fits `measure`'s
+// `u32` at any timing: there are at most `SECOND_SAMPLES` of them.)
 const _: () = assert!((heart_schedule::HOPELESS_CHECKS as u64) < SESSION_LIMIT.as_secs());
-// A level check is a second of samples at the sensor's nominal rate, with
-// room in `measure`'s `second` for the few more a late poll completes; and
-// a second's sum of 18-bit samples fits its `u32`.
-const _: () = assert!(LEVEL_CHECK_SAMPLES == 1_000_000u32.div_ceil(crate::ppg::NOMINAL_PERIOD_US));
-const _: () = assert!(LEVEL_CHECK_SAMPLES as usize + 8 <= SECOND_SAMPLES);
-// The movement kept, a reading a second, spans one analysis window.
-const _: () = assert!(
-    MOTION_HISTORY as u64
-        == (crate::ppg::WINDOW as u64 * crate::ppg::NOMINAL_PERIOD_US as u64).div_ceil(1_000_000)
-);
-// The sensor is polled several times a conversion (see `Conversions`).
-const _: () = assert!(POLL.as_micros() * 3 <= crate::ppg::NOMINAL_PERIOD_US as u64);
+const _: () = TIMING.check();
 // The schedule's buckets are the ones the history is sent in.
 const _: () = assert!(heart_schedule::BUCKET as i64 == crate::gb_buckets::MINUTES * 60);
 // The calm a session waits for is stricter than what vetoes a window.
@@ -739,16 +771,16 @@ impl Hrs3300 {
         self.off().await
     }
 
-    /// Starts measuring at `level` (or switches to it).
-    async fn on(&mut self, level: Level) -> Result<(), ()> {
-        self.write(REG_RES, RES_14_BIT).await?;
+    /// Starts measuring at `level` (or switches to it), timed as `timing`.
+    async fn on(&mut self, timing: &Timing, level: Level) -> Result<(), ()> {
+        self.write(REG_RES, timing.resolution).await?;
         self.write(REG_HGAIN, level.gain << 2).await?;
         // PDRIVE's two bits live in different registers.
         let pdrive0 = (level.drive & 1) * PDRIVER_PDRIVE0;
         let pdrive1 = (level.drive >> 1 & 1) * ENABLE_PDRIVE1;
         self.write(REG_PDRIVER, PDRIVER_PON | pdrive0 | PDRIVER_LOW_BITS)
             .await?;
-        self.write(REG_ENABLE, ENABLE_HEN | ENABLE_HWT_12_5_MS | pdrive1)
+        self.write(REG_ENABLE, ENABLE_HEN | timing.wait | pdrive1)
             .await
     }
 
@@ -853,7 +885,7 @@ pub async fn heart_task(i2c: Device) {
     // When to measure in the background. Its first session is due at once,
     // so the clock face has a number soon after boot.
     let mut schedule = Schedule::new();
-    let mut conversions = Conversions::new();
+    let mut conversions = Conversions::new(TIMING.rate.period_us);
     // Whether the sensor may still be on, its LED lit (12.5–40 mA):
     // switching it off after the last session failed, likeliest after one
     // that lost the sensor mid-session. Left so, it would stay lit until
@@ -1121,6 +1153,7 @@ pub async fn heart_task(i2c: Device) {
         let mut spent = 0;
         let outcome = measure(
             &mut hrs,
+            &TIMING,
             &mut level,
             &mut conversions,
             // Awake, and the schedule's: such a session ends early if it's
@@ -1522,16 +1555,17 @@ enum Ended {
 /// budget.
 async fn measure(
     hrs: &mut Hrs3300,
+    timing: &'static Timing,
     level: &mut usize,
     conversions: &mut Conversions,
     stop_early: bool,
     spent: &mut u32,
 ) -> Result<Ended, ()> {
-    hrs.on(LEVELS[*level]).await?;
+    hrs.on(timing, LEVELS[*level]).await?;
     // Ends the LED's on-time when the session returns, however it returns.
     let mut led = LedMeter::new(LEVELS[*level].drive, spent);
     conversions.restart();
-    let mut ppg = Ppg::new();
+    let mut ppg = Ppg::new(timing.rate);
     let mut consensus = Consensus::new();
     let started = Instant::now();
     // The latest reading, once there is one, and how many level checks
@@ -1563,10 +1597,10 @@ async fn measure(
     // real wrists through `ppg` (host-tests/ppg) is how its limits get
     // tuned. About 50 bytes a second while measuring, with the level check
     // (see `trace_level_samples`). (Room for a few more
-    // than `LEVEL_CHECK_SAMPLES`, as one poll can complete several.)
+    // than a level check's, as one poll can complete several.)
     let mut second = heapless::Vec::<u16, SECOND_SAMPLES>::new();
 
-    let mut ticker = Ticker::every(POLL);
+    let mut ticker = Ticker::every(timing.poll);
     loop {
         ticker.next().await;
         let now = Instant::now();
@@ -1624,7 +1658,7 @@ async fn measure(
 
         // Once a second: is the signal within range? If not, change level
         // and start over (samples at different levels aren't comparable).
-        if count >= LEVEL_CHECK_SAMPLES {
+        if count >= timing.level_check_samples() {
             let moved = activity::movement();
             movement.write(moved);
             checks = checks.saturating_add(1);
@@ -1716,7 +1750,7 @@ async fn measure(
             }
             if *level != before {
                 debug!("heart: switching to level {}", LEVELS[*level]);
-                hrs.on(LEVELS[*level]).await?;
+                hrs.on(timing, LEVELS[*level]).await?;
                 led.switch(LEVELS[*level].drive);
                 conversions.restart();
                 ppg.reset();

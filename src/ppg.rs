@@ -45,19 +45,9 @@
 // Parameters
 // ==============================================================================
 
-/// The sensor's nominal time per sample: a 25 ms conversion (at 14 bits)
-/// plus a 12.5 ms wait, from the HRS3300 datasheet. The real period differs
-/// by however far the sensor's oscillator is off; [`Conversions`] measures
-/// it, and [`Estimate::bpm_at`] corrects for it.
-pub const NOMINAL_PERIOD_US: u32 = 37_500;
-
-/// The sample rate everything below is designed for (~26.7 Hz).
-pub const SAMPLE_HZ: f32 = 1e6 / NOMINAL_PERIOD_US as f32;
-
-/// Samples per analysis window: 8 s, so even at 40 BPM it holds five beats,
-/// and the autocorrelation at the longest lag still sums over 6 s. A
-/// multiple of four, for the steadiness check's quarters.
-pub const WINDOW: usize = 212;
+/// The most samples an analysis window holds, at any [`Rate`]: what the
+/// estimator's buffers are sized for.
+const MAX_WINDOW: usize = 212;
 
 /// Conversions to throw away after the sensor starts (or restarts at a new
 /// level): the first comes out 3-5% darker than the rest, presumably while
@@ -68,50 +58,136 @@ pub const WINDOW: usize = 212;
 /// those two.
 const WARMUP: usize = 1;
 
-/// Samples to discard after warming up, while the filters settle. The
-/// highpass is primed with the first sample it gets (see [`Ppg::push`]),
-/// so this only has to cover the response to whatever the signal does in
-/// its first moments: half a second. (A second, which this was while the
-/// warm-up sample went through the filters, cost every session a second's
-/// LED before its first window, for no gain in field-log replays.)
-const SETTLE: usize = 13;
+/// The time between estimates, a quarter of the analysis window, at most:
+/// 2 s, or the 53 samples of it at the first rate (see [`Rate::HZ_27`]),
+/// to which another rate's whole samples are rounded down.
+///
+/// Down, so that at any rate a session's windows end no later than they
+/// would at the first: a reading is never later for the rounding (a
+/// session's LED is lit until then), and a session recorded at the first
+/// rate, which ends at its reading, holds every window a slower rate
+/// would have had by then (host-tests/ppg replays them so).
+const ESTIMATE_US: u32 = 53 * 37_500;
 
-/// Samples from the sensor's start (or a restart) to the first window's
-/// verdict: 8.5 s. (Only the logging build's `heart` asks.)
-#[allow(dead_code)]
-pub const FIRST_WINDOW: usize = WARMUP + SETTLE + WINDOW;
-
-/// Samples between estimates: 2 s. Consecutive windows overlap by 6 s, so
-/// estimates closer together than this would mostly repeat each other, and
-/// [`Consensus`] wants agreement across *different* data.
-pub const ESTIMATE_EVERY: usize = 53;
+/// The window's quarters: the estimates it spans, and the blocks its
+/// drift is judged by (see [`Ppg::drift`]).
+const BLOCKS: usize = 4;
 
 /// The range of rates we report. The autocorrelation is searched over
 /// exactly the lags between these.
 pub const MIN_BPM: f32 = 40.0;
 pub const MAX_BPM: f32 = 200.0;
-const MIN_LAG: usize = (60.0 * SAMPLE_HZ / MAX_BPM) as usize;
-/// One past the longest lag of interest, so a peak there can be confirmed
-/// as a peak (its right-hand neighbour must be lower).
-const MAX_LAG: usize = (60.0 * SAMPLE_HZ / MIN_BPM) as usize + 1;
+/// The same, as the whole numbers a [`Rate`]'s lags are worked out from.
+const LAG_BPM: (u32, u32) = (40, 200);
 
 /// The filters' corner frequencies. Below 0.5 Hz is breathing (0.1–0.4 Hz)
 /// and drift; above 4 Hz is noise and the pulse's higher harmonics, which
 /// only sharpen its shape and don't help find the period. (These hold at
-/// the nominal sample rate; the sensor's real rate moves them by a few
+/// a rate's nominal period; the sensor's real one moves them by a few
 /// percent, which doesn't matter.)
-// Only the test designs from these; the filters hold its results.
+// Only the test designs from these; each `Rate` holds its results.
 #[cfg_attr(not(test), allow(dead_code))]
 const HIGHPASS_HZ: f32 = 0.5;
 #[cfg_attr(not(test), allow(dead_code))]
 const LOWPASS_HZ: f32 = 4.0;
 
-/// `Biquad::design(HIGHPASS_HZ, true)` and `(LOWPASS_HZ, false)`, as the
-/// test below checks.
-const HIGHPASS: Biquad =
-    Biquad::from_bits([0x3f6b8974, 0xbfeb8974, 0x3f6b8974, 0xbfeab7c0, 0x3f58b651]);
-const LOWPASS: Biquad =
-    Biquad::from_bits([0x3e0640c4, 0x3e8640c4, 0x3e0640c4, 0xbf3f6f1c, 0x3e8b5fc1]);
+/// What the estimator is told of the sensor's sample rate: its windows and
+/// lags in samples, and its filters. The sensor's settings decide the
+/// period (see `heart`'s `Timing`), so each period it's run at has one of
+/// these, worked out ahead: the filters' coefficients take `sinf` and
+/// `cosf` (see `Biquad::design`), and the buffers are sized for the
+/// largest.
+pub struct Rate {
+    /// The sensor's nominal time per sample: a conversion and the wait
+    /// after it, from the HRS3300 datasheet. The real period differs by
+    /// however far the sensor's oscillator is off; [`Conversions`]
+    /// measures it, and [`Estimate::bpm_at`] corrects for it.
+    pub period_us: u32,
+    /// Samples per analysis window: 8 s (or just under: 7.6 s at the
+    /// least), so even at 40 BPM it holds five beats, and the
+    /// autocorrelation at the longest lag still sums over 6 s. Four
+    /// estimates long (see [`ESTIMATE_US`]).
+    pub window: usize,
+    /// Samples to discard after warming up, while the filters settle. The
+    /// highpass is primed with the first sample it gets (see
+    /// [`Ppg::push`]), so this only has to cover the response to whatever
+    /// the signal does in its first moments: half a second. (A second,
+    /// which this was while the warm-up sample went through the filters,
+    /// cost every session a second's LED before its first window, for no
+    /// gain in field-log replays.)
+    settle: usize,
+    /// Samples between estimates: 2 s, a quarter of the window (see
+    /// [`ESTIMATE_US`]). Consecutive windows overlap by 6 s, so estimates closer together
+    /// than this would mostly repeat each other, and [`Consensus`] wants
+    /// agreement across *different* data.
+    pub estimate_every: usize,
+    /// The autocorrelation is searched over exactly the lags between
+    /// [`MAX_BPM`]'s and [`MIN_BPM`]'s. `max_lag` is one past the longest
+    /// of interest, so a peak there can be confirmed as a peak (its
+    /// right-hand neighbour must be lower).
+    min_lag: usize,
+    max_lag: usize,
+    /// `Biquad::design(HIGHPASS_HZ, true, ..)` and `(LOWPASS_HZ, false,
+    /// ..)` at this rate, as the test below checks.
+    highpass: Biquad,
+    lowpass: Biquad,
+}
+
+impl Rate {
+    /// 14-bit conversions (25 ms) 12.5 ms apart, 37.5 ms a sample
+    /// (~26.7 Hz): fine resolution of the beat period (180 BPM is 9
+    /// samples). Every recorded session the limits below were tuned on
+    /// (host-tests/ppg) came at this rate.
+    pub const HZ_27: Self = Self::new(
+        37_500,
+        [0x3f6b8974, 0xbfeb8974, 0x3f6b8974, 0xbfeab7c0, 0x3f58b651],
+        [0x3e0640c4, 0x3e8640c4, 0x3e0640c4, 0xbf3f6f1c, 0x3e8b5fc1],
+    );
+
+    /// The rate of a sample every `period_us`, with the filters'
+    /// coefficients for it as their bits (see `Biquad::from_bits`). The
+    /// rest follows from the period, each rounded down: the 2 s between
+    /// estimates, the half second to settle (a quarter of that), and the
+    /// lags.
+    const fn new(period_us: u32, highpass: [u32; 5], lowpass: [u32; 5]) -> Self {
+        let estimate_every = (ESTIMATE_US / period_us) as usize;
+        let window = BLOCKS * estimate_every;
+        let settle = (ESTIMATE_US / 4 / period_us) as usize;
+        let min_lag = (60_000_000 / (period_us * LAG_BPM.1)) as usize;
+        let max_lag = (60_000_000 / (period_us * LAG_BPM.0)) as usize + 1;
+        // What `Ppg` takes for granted of a rate, which are tuned by hand
+        // now and then:
+        // - its buffers hold the window, and every lag's correlation;
+        // - a lag's peak is judged against the lags either side of it,
+        //   the first of them `min_lag - 1`;
+        // - every lag correlates at least half the window with the other
+        //   half (at the longest, 40 BPM, 6 s of the 8);
+        // - the window has samples for each of its parts.
+        assert!(window <= MAX_WINDOW && max_lag < MAX_LAGS);
+        assert!(min_lag >= 2 && min_lag < max_lag);
+        assert!(2 * max_lag <= window);
+        assert!(PARTS <= window);
+        Self {
+            period_us,
+            window,
+            settle,
+            estimate_every,
+            min_lag,
+            max_lag,
+            highpass: Biquad::from_bits(highpass),
+            lowpass: Biquad::from_bits(lowpass),
+        }
+    }
+
+    /// Samples in a second, rounded up.
+    pub const fn second(&self) -> u32 {
+        1_000_000u32.div_ceil(self.period_us)
+    }
+}
+
+/// Room for the correlation at every lag, at any [`Rate`]: up to its
+/// `max_lag`.
+const MAX_LAGS: usize = 42;
 
 /// Parts the window is split into to find motion bursts: each ~1 s, so a
 /// burst costs only the second or two it lasts, yet holds most of a beat
@@ -256,13 +332,13 @@ struct Biquad {
 }
 
 impl Biquad {
-    /// The cookbook's section for `cutoff_hz`. Only for checking
-    /// [`HIGHPASS`] and [`LOWPASS`], which hold its results: on the watch,
+    /// The cookbook's section for `cutoff_hz` at `sample_hz`. Only for
+    /// checking each [`Rate`]'s, which hold its results: on the watch,
     /// `libm`'s `sinf` and `cosf` compute in `f64`, whose soft-float
     /// routines (the M4F's FPU is single precision) cost ~3 KB of flash.
     #[cfg(test)]
-    fn design(cutoff_hz: f32, highpass: bool) -> Self {
-        let w0 = 2.0 * core::f32::consts::PI * cutoff_hz / SAMPLE_HZ;
+    fn design(cutoff_hz: f32, highpass: bool, sample_hz: f32) -> Self {
+        let w0 = 2.0 * core::f32::consts::PI * cutoff_hz / sample_hz;
         let cos = libm::cosf(w0);
         let alpha = libm::sinf(w0) / (2.0 * core::f32::consts::FRAC_1_SQRT_2);
         let a0 = 1.0 + alpha;
@@ -323,12 +399,8 @@ pub struct Estimate {
 }
 
 impl Estimate {
-    /// The heart rate if samples came exactly [`NOMINAL_PERIOD_US`] apart.
-    pub fn bpm(&self) -> f32 {
-        self.bpm_at(NOMINAL_PERIOD_US as f32)
-    }
-
-    /// The heart rate given the measured time between samples.
+    /// The heart rate given the time between samples: as measured, or a
+    /// [`Rate`]'s nominal period.
     pub fn bpm_at(&self, sample_period_us: f32) -> f32 {
         60e6 / (self.period * sample_period_us)
     }
@@ -363,8 +435,9 @@ pub enum Rejection {
 }
 
 /// Filters raw samples and estimates the heart rate from them every
-/// [`ESTIMATE_EVERY`] samples.
+/// [`Rate::estimate_every`] samples.
 pub struct Ppg {
+    rate: &'static Rate,
     /// A fourth-order highpass (two sections): breathing sits only an
     /// octave or so below the slowest heart rates, and with second order
     /// alone it came through at a quarter of its size.
@@ -374,12 +447,13 @@ pub struct Ppg {
     /// highpass at zero instead of at a large constant level avoids a step
     /// response that would take seconds to die away.
     offset: Option<f32>,
-    /// The filtered signal, as a ring; `next` is the oldest sample.
-    window: [f32; WINDOW],
+    /// The filtered signal, as a ring of the rate's `window`; `next` is
+    /// the oldest sample.
+    window: [f32; MAX_WINDOW],
     next: usize,
     /// Samples since the last reset, saturating.
     seen: usize,
-    /// The mean raw level of each [`ESTIMATE_EVERY`]-sample block of the
+    /// The mean raw level of each [`Rate::estimate_every`]-sample block of the
     /// window, as a ring (`block_next` is the oldest), and the sum of the
     /// block in progress: the window's four quarters, for [`Ppg::drift`].
     blocks: [f32; BLOCKS],
@@ -387,36 +461,22 @@ pub struct Ppg {
     block_sum: f32,
 }
 
-/// Blocks of [`ESTIMATE_EVERY`] samples per window.
-const BLOCKS: usize = WINDOW / ESTIMATE_EVERY;
-const _: () = assert!(WINDOW == BLOCKS * ESTIMATE_EVERY);
-
-// What `Ppg::estimate` takes for granted of the parameters above, which
-// are tuned by hand now and then:
-// - a lag's peak is judged against the lags either side of it, the first
-//   of them `MIN_LAG - 1`;
-// - every lag correlates at least half the window with the other half
-//   (at the longest, 40 BPM, 6 s of the 8);
-// - the median part is the mean of the middle two, and the parts left
-//   after masking aren't none (their mean divides by their length).
-const _: () = assert!(MIN_LAG >= 2 && MIN_LAG < MAX_LAG);
-const _: () = assert!(2 * MAX_LAG <= WINDOW);
-const _: () = assert!(PARTS.is_multiple_of(2) && PARTS <= WINDOW);
+// What `Ppg::estimate` takes for granted of the parameters above (and
+// `Rate::new` of each rate's): the median part is the mean of the middle
+// two, and the parts left after masking aren't none (their mean divides by
+// their length).
+const _: () = assert!(PARTS.is_multiple_of(2));
 const _: () = assert!(MIN_QUIET_PARTS >= 1 && MIN_QUIET_PARTS <= PARTS);
 
-impl Default for Ppg {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Ppg {
-    pub fn new() -> Self {
+    /// For samples that come at `rate`.
+    pub fn new(rate: &'static Rate) -> Self {
         Self {
-            highpass: [HIGHPASS; 2],
-            lowpass: LOWPASS,
+            rate,
+            highpass: [rate.highpass; 2],
+            lowpass: rate.lowpass,
             offset: None,
-            window: [0.0; WINDOW],
+            window: [0.0; MAX_WINDOW],
             next: 0,
             seen: 0,
             blocks: [0.0; BLOCKS],
@@ -428,12 +488,14 @@ impl Ppg {
     /// Starts over, e.g. after the sensor's gain changed (which makes the
     /// samples so far incomparable with those to come).
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::new(self.rate);
     }
 
-    /// Adds one raw sample. Every [`ESTIMATE_EVERY`] samples once the
+    /// Adds one raw sample. Every [`Rate::estimate_every`] samples once the
     /// window is full, returns that window's verdict.
     pub fn push(&mut self, raw: u32) -> Option<Result<Estimate, Rejection>> {
+        let (window, settle, every) =
+            (self.rate.window, self.rate.settle, self.rate.estimate_every);
         self.seen = self.seen.saturating_add(1);
         if self.seen <= WARMUP {
             return None;
@@ -446,20 +508,20 @@ impl Ppg {
         }
         x = self.lowpass.step(x);
 
-        if self.seen <= WARMUP + SETTLE {
+        if self.seen <= WARMUP + settle {
             return None;
         }
         self.window[self.next] = x;
-        self.next = (self.next + 1) % WINDOW;
+        self.next = (self.next + 1) % window;
 
-        let stored = self.seen - WARMUP - SETTLE;
+        let stored = self.seen - WARMUP - settle;
         self.block_sum += raw;
-        if stored.is_multiple_of(ESTIMATE_EVERY) {
-            self.blocks[self.block_next] = self.block_sum / ESTIMATE_EVERY as f32;
+        if stored.is_multiple_of(every) {
+            self.blocks[self.block_next] = self.block_sum / every as f32;
             self.block_next = (self.block_next + 1) % BLOCKS;
             self.block_sum = 0.0;
         }
-        if stored >= WINDOW && (stored - WINDOW).is_multiple_of(ESTIMATE_EVERY) {
+        if stored >= window && (stored - window).is_multiple_of(every) {
             Some(self.estimate())
         } else {
             None
@@ -470,17 +532,24 @@ impl Ppg {
     fn estimate(&self) -> Result<Estimate, Rejection> {
         // Unroll the ring, oldest first, and remove what little DC the
         // highpass left (it matters for the correlation's normalisation).
-        let mut x = [0.0f32; WINDOW];
+        let Rate {
+            window,
+            min_lag,
+            max_lag,
+            ..
+        } = *self.rate;
+        let mut x = [0.0f32; MAX_WINDOW];
+        let x = &mut x[..window];
         for (i, sample) in x.iter_mut().enumerate() {
-            *sample = self.window[(self.next + i) % WINDOW];
+            *sample = self.window[(self.next + i) % window];
         }
-        let mean = x.iter().sum::<f32>() / WINDOW as f32;
-        for sample in &mut x {
+        let mean = x.iter().sum::<f32>() / window as f32;
+        for sample in x.iter_mut() {
             *sample -= mean;
         }
 
         let energy = |part: &[f32]| part.iter().map(|v| v * v).sum::<f32>();
-        let rms = libm::sqrtf(energy(&x) / WINDOW as f32);
+        let rms = libm::sqrtf(energy(x) / window as f32);
         if rms < MIN_RMS {
             return Err(Rejection::Flat);
         }
@@ -489,7 +558,7 @@ impl Ppg {
         // part, and mask them out (see `MAX_PART_AMPLITUDE`). The median,
         // not the mean or the quietest: a burst inflates the mean, and a
         // pulse's quietest second can be far quieter than its typical one.
-        let part_of = |i: usize| i * PARTS / WINDOW;
+        let part_of = |i: usize| i * PARTS / window;
         let mut loudness = [0.0f32; PARTS];
         let mut lengths = [0usize; PARTS];
         for (i, v) in x.iter().enumerate() {
@@ -541,9 +610,9 @@ impl Ppg {
         // sum over fewer samples, comparable with short ones. With parts
         // masked, a sample is only used where its partner, `lag` away, is
         // unmasked too.
-        let mut r = [0.0f32; MAX_LAG + 1];
-        for (lag, r) in r.iter_mut().enumerate().skip(MIN_LAG - 1) {
-            let (early, late) = (&x[..WINDOW - lag], &x[lag..]);
+        let mut r = [0.0f32; MAX_LAGS];
+        for (lag, r) in r.iter_mut().enumerate().take(max_lag + 1).skip(min_lag - 1) {
+            let (early, late) = (&x[..window - lag], &x[lag..]);
             let cross: f32 = early.iter().zip(late).map(|(a, b)| a * b).sum();
             let norm = if masked {
                 let (mut e, mut l) = (0.0, 0.0);
@@ -580,7 +649,7 @@ impl Ppg {
             let height = centre - 0.25 * (left - right) * shift;
             Some((lag as f32 + shift, height.min(1.0)))
         };
-        let lags = MIN_LAG..MAX_LAG;
+        let lags = min_lag..max_lag;
         let best = lags
             .clone()
             .filter_map(peak)
@@ -603,7 +672,7 @@ impl Ppg {
         // with both ends of the range below, and with every threshold
         // after it.
         debug_assert!(
-            (MIN_LAG as f32 - 0.5..=MAX_LAG as f32 - 0.5).contains(&period),
+            (min_lag as f32 - 0.5..=max_lag as f32 - 0.5).contains(&period),
             "a period of {period} samples"
         );
         debug_assert!(quality <= 1.0, "a correlation of {quality}");
@@ -612,7 +681,8 @@ impl Ppg {
             quality,
             drift: self.drift(),
         };
-        let bpm = estimate.bpm();
+        // At the nominal period: the range searched is in its lags.
+        let bpm = estimate.bpm_at(self.rate.period_us as f32);
         if quality < MIN_FAINT_CORRELATION || !(MIN_BPM..=MAX_BPM).contains(&bpm) {
             return Err(Rejection::Aperiodic { quality, bpm });
         }
@@ -711,6 +781,8 @@ const RATE_SPAN_US: u64 = 2_000_000;
 /// poll that noticed it instead made a late poll stretch the previous
 /// conversion to 1.5 periods, which counted as two.
 pub struct Conversions {
+    /// The time between conversions the sensor's settings should give.
+    nominal_us: f32,
     /// The time between conversions: nominal until measured.
     period_us: f32,
     /// The current conversion's value, and when it (probably) started.
@@ -724,16 +796,13 @@ pub struct Conversions {
     reference: Option<(u64, u32)>,
 }
 
-impl Default for Conversions {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Conversions {
-    pub const fn new() -> Self {
+    /// For a sensor set to convert every `nominal_us` (see
+    /// [`Rate::period_us`]).
+    pub const fn new(nominal_us: u32) -> Self {
         Self {
-            period_us: NOMINAL_PERIOD_US as f32,
+            nominal_us: nominal_us as f32,
+            period_us: nominal_us as f32,
             current: None,
             last_poll_us: 0,
             emitted: 0,
@@ -747,7 +816,7 @@ impl Conversions {
     pub fn restart(&mut self) {
         *self = Self {
             period_us: self.period_us,
-            ..Self::new()
+            ..Self::new(self.nominal_us as u32)
         };
     }
 
@@ -810,7 +879,7 @@ impl Conversions {
             None => self.reference = Some((started, self.emitted)),
             Some((start, emitted)) if started - start >= RATE_SPAN_US => {
                 let measured = (started - start) as f32 / (self.emitted - emitted) as f32;
-                let nominal = NOMINAL_PERIOD_US as f32;
+                let nominal = self.nominal_us;
                 if (0.75 * nominal..1.33 * nominal).contains(&measured) {
                     self.period_us = measured;
                 }
@@ -1022,14 +1091,39 @@ mod tests {
     #[test]
     fn the_filters_are_the_cookbooks() {
         let bits = |s: Biquad| [s.b0, s.b1, s.b2, s.a1, s.a2].map(f32::to_bits);
-        let designed = [
-            bits(Biquad::design(HIGHPASS_HZ, true)),
-            bits(Biquad::design(LOWPASS_HZ, false)),
-        ];
-        assert_eq!(
-            [bits(HIGHPASS), bits(LOWPASS)],
-            designed,
-            "{designed:#010x?}"
-        );
+        let cookbook = |rate: &Rate| {
+            let hz = 1e6 / rate.period_us as f32;
+            let designed = [
+                bits(Biquad::design(HIGHPASS_HZ, true, hz)),
+                bits(Biquad::design(LOWPASS_HZ, false, hz)),
+            ];
+            assert_eq!(
+                [bits(rate.highpass), bits(rate.lowpass)],
+                designed,
+                "at {} µs: {designed:#010x?}",
+                rate.period_us
+            );
+        };
+        cookbook(&Rate::HZ_27);
+    }
+
+    /// The rate everything was tuned at keeps its numbers, which were
+    /// constants once: 8 s windows, an estimate every 2 s, half a second
+    /// to settle, and the lags of 200 and 40 BPM.
+    #[test]
+    fn the_first_rate_is_as_it_was() {
+        let Rate {
+            window,
+            settle,
+            estimate_every,
+            min_lag,
+            max_lag,
+            ..
+        } = Rate::HZ_27;
+        assert_eq!((window, settle, estimate_every), (212, 13, 53));
+        let hz = 1e6 / Rate::HZ_27.period_us as f32;
+        assert_eq!(min_lag, (60.0 * hz / MAX_BPM) as usize);
+        assert_eq!(max_lag, (60.0 * hz / MIN_BPM) as usize + 1);
+        assert_eq!(Rate::HZ_27.second(), 27);
     }
 }
