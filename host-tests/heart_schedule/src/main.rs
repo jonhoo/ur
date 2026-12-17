@@ -182,8 +182,8 @@ mod tests {
         // It lives in the heart task's static future, where RAM is tight.
         // (20 bytes until counting interruptions took one more, and
         // alignment three more; 28 with when the last reading came, 32
-        // with the LED experiment's rounds, and no fewer for dropping
-        // the interruptions again; the charger's byte fits in what was
+        // with the rounds of tries, and no fewer for dropping the
+        // interruptions again; the charger's byte fits in what was
         // padding.)
         assert!(size_of::<Schedule>() <= 32);
     }
@@ -854,19 +854,14 @@ mod tests {
     /// Tries come 5 and then 10 minutes apart, and from half an hour after
     /// the last reading, overdue (see `OVERDUE`), they go on every 5
     /// minutes rather than backing off to 20 and more, each at the next
-    /// calm moment. The budget never holds one back, even with every try
-    /// on the bright arm and a 13 s glance every 7.5 minutes: it can't pay
-    /// for them all at 30 mA (72 budget seconds each, ~11 an hour), so
-    /// `heart` starts some at 20 mA or 12.5, as the budget allows, and
-    /// none waits for it.
+    /// calm moment. The budget never holds one back, even with a 13 s
+    /// glance every 7.5 minutes.
     #[test]
     fn a_desk_that_wont_read_tries_every_five_minutes_from_half_an_hour() {
         let mut schedule = Schedule::new();
         schedule.ended(0, 13, Outcome::Reading(60), true, awake(0));
         let (mut t, mut glance) = (0, 450);
         let mut sessions = Vec::new();
-        // Tries by the drive they started at, and what they cost, by hour.
-        let (mut drives, mut cost_by_hour) = ([0; 4], [0; 8]);
         while t < 8 * HOUR {
             let (due, _) = schedule.due(0, false);
             while glance < due {
@@ -879,16 +874,8 @@ mod tests {
             let due = t.max(due);
             assert_eq!(schedule.start(due, due, 0), Start::Wait);
             let (start, how) = (due + 6, Start::Calm);
-            t = start;
-            let drive = bright_start(0, 2500, schedule.budget(t)).unwrap_or(0);
-            drives[usize::from(drive)] += 1;
-            let start = t;
-            t += 30;
-            let cost = budget_seconds(drive, 30_000);
-            if let Some(hour) = cost_by_hour.get_mut((start / HOUR) as usize) {
-                *hour += cost;
-            }
-            schedule.ended(t, cost, Outcome::NoReading, true, awake(0));
+            t = start + 30;
+            schedule.ended(t, 30, Outcome::NoReading, true, awake(0));
             // (A glance during the session is that session, watched.)
             while glance < t {
                 glance += 450;
@@ -913,17 +900,12 @@ mod tests {
         assert_eq!(sessions[3].start, OVERDUE + 6, "{sessions:?}");
         assert!(sessions[3..].iter().all(|s| s.why == Why::Overdue));
         assert!(sessions.iter().all(|s| s.how == Start::Calm));
-        // Ten or eleven tries an hour, 5 to 5.5 minutes of LED, and no
-        // hour over the doubled budget by more than a try.
+        // Ten or eleven tries an hour, 5 to 5.5 minutes of LED: well
+        // within the doubled budget.
         for hour in 1..8 {
             let spent = led(&sessions, hour * HOUR, (hour + 1) * HOUR);
             assert!((300..=330).contains(&spent), "hour {hour}: {spent} s");
-            let cost = cost_by_hour[hour as usize];
-            assert!(cost <= OVERDUE_BUDGET + 72, "hour {hour}: {cost} budget s");
         }
-        // Most still start brighter, and some at each drive.
-        assert_eq!(drives[3], 0);
-        assert!(drives[0] > 0 && drives[2] > drives[0], "{drives:?}");
     }
 
     /// What `OVERDUE_RETRY`'s table says an overdue hour on a wrist that
@@ -1973,227 +1955,12 @@ mod tests {
         assert_eq!(schedule.due(0, false), (read + OVERDUE, Why::Overdue));
     }
 
+    /// A round is a reading's worth of tries: every try of one (failed,
+    /// retried) has its number, and only a reading starts the next.
     #[test]
-    fn bright_starts_go_up_two_drives_as_far_as_headroom_and_budget_allow() {
-        let plenty = LED_BUDGET;
-        // The desk's median peak at 12.5 mA ×2 (2026-11-09): 30 mA.
-        assert_eq!(bright_start(0, 3098, plenty), Some(2));
-        // Its 90th percentile: 20 mA.
-        assert_eq!(bright_start(0, 4035, plenty), Some(1));
-        assert_eq!(bright_start(0, 5200, plenty), None);
-        // A whole session at 30 mA is 72 s of budget, at 20 mA 48.
-        assert_eq!(bright_start(0, 2000, 72), Some(2));
-        assert_eq!(bright_start(0, 2000, 71), Some(1));
-        assert_eq!(bright_start(0, 2000, 47), None);
-    }
-
-    /// The logging build's paired sessions: only an awake session that
-    /// started on a calm wrist, with a brighter drive to be had, runs
-    /// both drives; its round's arm says which comes first.
-    #[test]
-    fn only_calm_awake_sessions_with_a_brighter_drive_are_paired() {
-        let plenty = LED_BUDGET;
-        let dim_first = Pair {
-            first: 0,
-            second: 2,
-        };
-        let bright_first = Pair {
-            first: 2,
-            second: 0,
-        };
-        assert_eq!(
-            Pair::plan(Arm::Dim, Start::Calm, 0, 3098, plenty),
-            Some(dim_first)
-        );
-        assert_eq!(
-            Pair::plan(Arm::Bright, Start::Calm, 0, 3098, plenty),
-            Some(bright_first)
-        );
-        // Not asleep, nor from a busy start (nor one that's still
-        // waiting, which `heart` never starts).
-        assert_eq!(Pair::plan(Arm::Asleep, Start::Calm, 0, 3098, plenty), None);
-        for arm in [Arm::Dim, Arm::Bright] {
-            assert_eq!(Pair::plan(arm, Start::Busy, 0, 3098, plenty), None);
-            assert_eq!(Pair::plan(arm, Start::Wait, 0, 3098, plenty), None);
-        }
-        // The safeguards are `bright_start`'s, to the count and the
-        // second: 20 mA where 30 would be too much light, or more than
-        // the budget holds, and no pair where 20 mA would be.
-        for arm in [Arm::Dim, Arm::Bright] {
-            let bright = |peak, budget| {
-                Pair::plan(arm, Start::Calm, 0, peak, budget).map(|pair| match arm {
-                    Arm::Dim => {
-                        assert_eq!(pair.first, 0);
-                        pair.second
-                    }
-                    _ => {
-                        assert_eq!(pair.second, 0);
-                        pair.first
-                    }
-                })
-            };
-            for (peak, budget) in [
-                (3098, plenty),
-                (4035, plenty),
-                (5200, plenty),
-                (2000, 72),
-                (2000, 71),
-                (2000, 48),
-                (2000, 47),
-                (0, 0),
-            ] {
-                assert_eq!(bright(peak, budget), bright_start(0, peak, budget));
-            }
-        }
-        // From a level whose own drive is higher (which no wrist in the
-        // field logs has needed), the pair is that drive and up to two
-        // above it.
-        assert_eq!(
-            Pair::plan(Arm::Dim, Start::Calm, 1, 1000, plenty),
-            Some(Pair {
-                first: 1,
-                second: 3
-            })
-        );
-        assert_eq!(Pair::plan(Arm::Dim, Start::Calm, 3, 1000, plenty), None);
-    }
-
-    /// The order takes turns by round, as the arms do: every paired try of
-    /// a round runs the same drive first, and the next round the other,
-    /// so that a round's first tries (at the scheduled time) and its
-    /// retries (at a still moment) both get both orders.
-    #[test]
-    fn paired_sessions_take_turns_at_which_drive_goes_first() {
+    fn every_try_of_a_round_has_its_number() {
         let mut schedule = Schedule::new();
         let mut t = 0;
-        let mut firsts = Vec::new();
-        for _ in 0..8 {
-            // A round of three tries: two that fail, then a reading.
-            for outcome in [
-                Outcome::CalmNoReading,
-                Outcome::NoReading,
-                Outcome::Reading(60),
-            ] {
-                t += 600;
-                let (_, arm) = schedule.begin(false);
-                let pair = Pair::plan(arm, Start::Calm, 0, 2500, LED_BUDGET).unwrap();
-                firsts.push(pair.first);
-                assert_eq!(pair.first + pair.second, 2);
-                schedule.ended(t, 30, outcome, true, Before::default());
-            }
-        }
-        assert_eq!(firsts, [0, 0, 0, 2, 2, 2].repeat(4));
-    }
-
-    /// A paired session's level checks, as `heart::measure` asks of each:
-    /// thirteen at the first drive, thirteen at the second, and the pair
-    /// is over, within a session's time.
-    #[test]
-    fn a_pair_spends_a_phase_at_each_drive() {
-        let pair = Pair {
-            first: 0,
-            second: 2,
-        };
-        let mut drive = pair.first;
-        let mut at_each = [0u32; 4];
-        let mut over = None;
-        for checks in 1..=SESSION_RESERVE as u8 {
-            // The check's second was spent at the drive it began with.
-            at_each[usize::from(drive)] += 1;
-            match pair.step(checks) {
-                PairStep::Within(phase) => {
-                    assert!(over.is_none());
-                    assert_eq!(phase, if drive == pair.first { 1 } else { 2 });
-                }
-                PairStep::Switch(to) => {
-                    assert_eq!((drive, to), (pair.first, pair.second));
-                    drive = to;
-                }
-                PairStep::Over => {
-                    // `heart` asks no more once it's over.
-                    over = Some(checks);
-                    break;
-                }
-            }
-        }
-        let phase = u32::from(PAIR_PHASE_CHECKS);
-        assert_eq!(at_each, [phase, 0, phase, 0]);
-        assert_eq!(over, Some(2 * PAIR_PHASE_CHECKS));
-        assert!(u32::from(2 * PAIR_PHASE_CHECKS) < SESSION_RESERVE);
-    }
-
-    /// A paired session never costs the budget more than a bright start's
-    /// whole session, which is what its budget had to hold: 54 budget
-    /// seconds at most (bright second, and no reading, so it runs out its
-    /// 30 s there), against 72.
-    #[test]
-    fn a_paired_session_costs_less_than_its_budget_held() {
-        let dim_first = Pair {
-            first: 0,
-            second: 2,
-        };
-        let bright_first = Pair {
-            first: 2,
-            second: 0,
-        };
-        assert_eq!(dim_first.most(SESSION_RESERVE), 13 + 41);
-        assert_eq!(bright_first.most(SESSION_RESERVE), 32 + 17);
-        for arm in [Arm::Dim, Arm::Bright] {
-            for drive in 0..=3 {
-                for peak in [0, 1000, 2500, 4035, 5200, 9000] {
-                    for budget in 0..=OVERDUE_BUDGET {
-                        let Some(pair) = Pair::plan(arm, Start::Calm, drive, peak, budget) else {
-                            continue;
-                        };
-                        let bright = pair.first.max(pair.second);
-                        assert!(pair.most(SESSION_RESERVE) <= budget);
-                        assert!(
-                            pair.most(SESSION_RESERVE)
-                                <= budget_seconds(bright, SESSION_RESERVE * 1000)
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// What the paired test costs a failing desk: an hour of calm tries
-    /// that never read, every five minutes once overdue, spends no more
-    /// of the budget paired (13 s at one drive and 17 at the other, the
-    /// order taking turns) than the arms' rounds did (30 s at one drive,
-    /// by turns): the same LED seconds, and fewer of them at 30 mA.
-    #[test]
-    fn a_failing_hour_of_pairs_costs_no_more_than_the_arms_did() {
-        let session = SESSION_RESERVE;
-        let arms = budget_seconds(0, session * 1000) + budget_seconds(2, session * 1000);
-        let pairs = Pair {
-            first: 0,
-            second: 2,
-        }
-        .most(session)
-            + Pair {
-                first: 2,
-                second: 0,
-            }
-            .most(session);
-        assert_eq!(arms, 30 + 72);
-        assert_eq!(pairs, 54 + 49);
-        // A budget second over, from rounding each drive's share up.
-        assert!(pairs <= arms + 1);
-    }
-
-    /// The LED experiment's arms take turns by round: every try of a round
-    /// (failed, retried) keeps its arm, and only a reading
-    /// starts the next round, on the other arm. The field log that showed
-    /// the need (2026-11-10): a round's first try, bright, stopped for a
-    /// moving wrist after 6 s, and its retry read, dim; the next round's
-    /// first try was bright again, and so on, so bright had the scheduled
-    /// tries (often cut short) and dim the retries (at a still moment).
-    #[test]
-    fn every_try_of_a_round_keeps_its_arm() {
-        let mut schedule = Schedule::new();
-        let mut t = 0;
-        let mut first_tries = Vec::new();
         // Each round: a first try that fails on a moving wrist, one that
         // fails calm, a retry that reads; or, every other round, a first
         // try that reads.
@@ -2207,54 +1974,39 @@ mod tests {
             } else {
                 &[Outcome::Reading(60)]
             };
-            let mut arms = Vec::new();
             for &outcome in tries {
-                arms.push(schedule.begin(false));
+                assert_eq!(schedule.begin(), round);
                 t += 300;
                 schedule.ended(t, 13, outcome, true, awake(0));
             }
-            assert!(
-                arms.iter().all(|&a| a == arms[0]),
-                "round {round}: {arms:?}"
-            );
-            assert_eq!(arms[0].0, round);
-            first_tries.push(arms[0].1);
         }
-        // Dim first, then turns, however many tries each round took.
-        assert_eq!(first_tries, [Arm::Dim, Arm::Bright].repeat(4));
     }
 
-    /// Asleep, a session is on neither arm, and doesn't take a turn: the
-    /// first awake session of a round does, even if the round started
-    /// asleep. A watched reading ends a round too (the next background
-    /// session is due afresh), and a watched failure doesn't.
+    /// A watched reading ends a round too (the next background session is
+    /// due afresh), and a watched failure doesn't; nor does falling
+    /// asleep or waking within one.
     #[test]
-    fn rounds_asleep_or_watched_dont_take_a_turn() {
+    fn a_watched_reading_ends_a_round_and_a_watched_failure_doesnt() {
         let mut schedule = Schedule::new();
-        assert_eq!(schedule.begin(false), (1, Arm::Dim));
+        assert_eq!(schedule.begin(), 1);
         schedule.ended(100, 13, Outcome::Reading(60), true, awake(0));
         // A night's rounds.
         for (round, t) in (2..6).zip((400..).step_by(300)) {
-            assert_eq!(schedule.begin(true), (round, Arm::Asleep));
+            assert_eq!(schedule.begin(), round);
             schedule.ended(t, 13, Outcome::Reading(50), true, sleeping());
         }
-        // Waking up mid-round: the awake retry takes the turn.
-        assert_eq!(schedule.begin(true), (6, Arm::Asleep));
+        // Waking up mid-round.
+        assert_eq!(schedule.begin(), 6);
         schedule.ended(2000, 30, Outcome::NoReading, true, sleeping());
-        assert_eq!(schedule.begin(false), (6, Arm::Bright));
-        // Falling asleep again within the round, then waking, keeps it.
-        schedule.ended(2300, 30, Outcome::NoReading, true, awake(0));
-        assert_eq!(schedule.begin(true), (6, Arm::Asleep));
-        schedule.ended(2600, 30, Outcome::NoReading, true, sleeping());
-        assert_eq!(schedule.begin(false), (6, Arm::Bright));
+        assert_eq!(schedule.begin(), 6);
         // Someone looks and gets no reading: still the same round.
         schedule.ended(2900, 30, Outcome::NoReading, true, awake(0));
         schedule.ended(3000, 20, Outcome::OffWrist, false, awake(0));
-        assert_eq!(schedule.begin(false), (6, Arm::Bright));
+        assert_eq!(schedule.begin(), 6);
         // Someone looks and gets one: the round is over.
         schedule.ended(3300, 30, Outcome::NoReading, true, awake(0));
         schedule.ended(3400, 20, Outcome::Reading(64), false, awake(0));
-        assert_eq!(schedule.begin(false), (7, Arm::Dim));
+        assert_eq!(schedule.begin(), 7);
     }
 
     // ==========================================================================
@@ -2313,7 +2065,7 @@ mod tests {
         let due = schedule.due(0, false);
         assert_eq!(due, (400 + FAILED_INTERVAL, Why::Retry));
         let budget = schedule.budget(700);
-        let _ = schedule.begin(false);
+        let _ = schedule.begin();
         schedule.cut_short(700, 20);
         assert_eq!(schedule.due(0, false), due);
         assert_eq!(schedule.budget(700), budget - 20);
@@ -2321,7 +2073,7 @@ mod tests {
         // Even one that cut short a background session's very first try
         // after boot: the first is still due at once, off the charger.
         let mut schedule = Schedule::new();
-        let _ = schedule.begin(false);
+        let _ = schedule.begin();
         schedule.cut_short(5, 3);
         assert_eq!(schedule.due(0, false), (0, Why::First));
         assert_eq!(schedule.budget(5), LED_BUDGET - 3);
@@ -2398,22 +2150,21 @@ mod tests {
     }
 
     /// The charger ends a round of tries under way, as a reading would:
-    /// the tries after a charge are on the other arm, in a round of their
-    /// own (see `Arm`).
+    /// the tries after a charge are in a round of their own.
     #[test]
     fn the_charger_ends_a_round() {
         let mut schedule = Schedule::new();
-        assert_eq!(schedule.begin(false), (1, Arm::Dim));
+        assert_eq!(schedule.begin(), 1);
         schedule.ended(30, 30, Outcome::NoReading, true, awake(0));
-        assert_eq!(schedule.begin(false), (1, Arm::Dim));
+        assert_eq!(schedule.begin(), 1);
         schedule.cut_short(340, 10);
         assert_eq!(schedule.charger(3000, false), Charger::Left(CHARGER_SETTLE));
-        assert_eq!(schedule.begin(false), (2, Arm::Bright));
+        assert_eq!(schedule.begin(), 2);
         // An arrival between sessions ends it too.
         schedule.ended(3200, 30, Outcome::NoReading, true, awake(0));
         assert_eq!(schedule.charger(3300, true), Charger::Arrived);
         assert_eq!(schedule.charger(5000, false), Charger::Left(CHARGER_SETTLE));
-        assert_eq!(schedule.begin(false), (3, Arm::Dim));
+        assert_eq!(schedule.begin(), 3);
     }
 
     /// An hour without a reading, the budget refills twice as fast, into a
@@ -2480,11 +2231,10 @@ mod tests {
         assert_eq!(schedule.due(0, false), (overdue + 30, Why::Budget));
     }
 
-    /// A whole day overdue, every session failing calm at its full 30 s on
-    /// the bright arm, at the brightest start the budget allows (72 budget
-    /// seconds at 30 mA, 48 at 20 mA, 30 at 12.5), as `heart` does: the
-    /// doubled budget caps the LED, the worst case docs/power-plan.md
-    /// works from.
+    /// A whole day overdue, every session failing calm at its full 30 s:
+    /// its tries, every five minutes, spend all that the usual budget
+    /// earns in an hour or more, and stay well within the doubled one
+    /// that caps them (the worst case docs/power-plan.md works from).
     #[test]
     fn the_doubled_budget_caps_an_overdue_day() {
         let mut schedule = Schedule::new();
@@ -2492,8 +2242,7 @@ mod tests {
         while t < 24 * HOUR {
             let (due, _) = schedule.due(0, false);
             t = t.max(due);
-            let drive = bright_start(0, 2500, schedule.budget(t)).unwrap_or(0);
-            let cost = budget_seconds(drive, 30_000);
+            let cost = budget_seconds(0, 30_000);
             t += 30;
             schedule.ended(t, cost, Outcome::CalmNoReading, true, awake(0));
             spent.push((t, cost));
@@ -2504,8 +2253,11 @@ mod tests {
                 .filter(|(t, _)| (hour * HOUR..(hour + 1) * HOUR).contains(t))
                 .map(|(_, s)| s)
                 .sum();
-            assert!(spent <= OVERDUE_BUDGET + 72, "hour {hour}: {spent} s");
-            assert!(spent > LED_BUDGET, "hour {hour}: {spent} s");
+            assert!(
+                spent <= OVERDUE_BUDGET + SESSION_RESERVE,
+                "hour {hour}: {spent} s"
+            );
+            assert!(spent >= LED_BUDGET, "hour {hour}: {spent} s");
         }
     }
 }
@@ -2573,7 +2325,7 @@ mod proofs {
                 asleep: kani::any(),
             };
             if background {
-                let _ = self.schedule.begin(before.asleep);
+                let _ = self.schedule.begin();
             }
             self.schedule
                 .ended(now, led_seconds, outcome, background, before);
@@ -2824,37 +2576,24 @@ mod proofs {
     }
 
     /// After any three sessions: the tries up to a reading are one round,
-    /// on one arm; the next round has the next number, and, awake, the
-    /// other arm. Asleep sessions are on neither, and don't use up a
-    /// round's turn.
+    /// asleep or awake, and the next round has the next number.
     #[kani::proof]
     #[kani::unwind(5)]
-    fn rounds_take_turns_between_the_arms() {
+    fn a_reading_ends_a_round_of_tries() {
         let mut history = any_history(3);
         let schedule = &mut history.schedule;
         let before = Before::default();
 
-        // A round's first awake try, a sleeping one, and another awake.
-        let (round, arm) = schedule.begin(false);
-        assert!(arm == Arm::Dim || arm == Arm::Bright);
+        let round = schedule.begin();
         schedule.ended(history.now, 30, Outcome::NoReading, true, before);
-        assert_eq!(schedule.begin(true), (round, Arm::Asleep));
+        assert_eq!(schedule.begin(), round);
         schedule.ended(history.now, 30, Outcome::OffWrist, true, before);
-        assert_eq!(schedule.begin(false), (round, arm));
+        assert_eq!(schedule.begin(), round);
 
-        // A reading ends it, watched or not. The next round starts asleep
-        // (which chooses no arm), and its first awake try takes the turn.
+        // A reading ends it, watched or not.
         let reading = Outcome::Reading(kani::any());
         schedule.ended(history.now, 13, reading, kani::any(), before);
-        let next = round.wrapping_add(1);
-        if kani::any() {
-            assert_eq!(schedule.begin(true), (next, Arm::Asleep));
-        }
-        let (again, other) = schedule.begin(false);
-        assert_eq!(again, next);
-        assert!(other != arm && other != Arm::Asleep);
-        kani::cover!(arm == Arm::Dim, "dim, then bright");
-        kani::cover!(arm == Arm::Bright, "bright, then dim");
+        assert_eq!(schedule.begin(), round.wrapping_add(1));
     }
 
     /// For every drive setting, and every length of LED time up to ten
@@ -2886,109 +2625,6 @@ mod proofs {
             kani::cover!(drive == 0 && charge < paid, "rounded up");
             dimmer = cost;
         }
-    }
-
-    /// What `bright_start` promises of the drive it steps up to, if any:
-    /// it's one or two settings up, and still a setting (at most 3); and
-    /// `peak`, scaled with the current, stays within `BRIGHT_PEAK_LIMIT`
-    /// there.
-    fn steps_up_within_the_peak_limit(drive: u8, peak: u32, next: u8) {
-        assert!(drive < next && next <= drive + 2 && next <= 3);
-        let (now, then) = (
-            u64::from(DRIVE_CURRENT[usize::from(drive)]),
-            u64::from(DRIVE_CURRENT[usize::from(next)]),
-        );
-        assert!(u64::from(peak) * then <= u64::from(BRIGHT_PEAK_LIMIT) * now + now - 1);
-    }
-
-    /// For every drive setting, expected peak and budget: a session starts
-    /// brighter only at a drive [`steps_up_within_the_peak_limit`] allows,
-    /// and only if the budget covers a whole session there.
-    ///
-    /// The drive is a setting, 0..=3, as `heart` always passes: at 254
-    /// and 255 `step_up`'s `drive + 1` and `drive + 2` overflow (and the
-    /// proof says so, without this bound).
-    #[kani::proof]
-    #[kani::unwind(4)]
-    fn starting_bright_stays_within_the_peak_and_the_budget() {
-        let (drive, peak, budget): (u8, u32, u32) = kani::any();
-        kani::assume(drive <= 3);
-        if let Some(next) = bright_start(drive, peak, budget) {
-            steps_up_within_the_peak_limit(drive, peak, next);
-            assert!(budget >= budget_seconds(next, SESSION_RESERVE * 1000));
-            kani::cover!(next == drive + 2, "two settings up");
-        }
-    }
-
-    /// For every arm, start, drive setting, expected peak and budget: a
-    /// session is paired only awake and from a calm start; its two drives
-    /// are its level's and the one `bright_start` would start at, the
-    /// round's arm first; and the budget covers the most it can cost.
-    #[kani::proof]
-    #[kani::unwind(4)]
-    fn pairs_are_the_levels_drive_and_a_bright_start() {
-        let (drive, peak, budget): (u8, u32, u32) = kani::any();
-        kani::assume(drive <= 3);
-        let arm = [Arm::Asleep, Arm::Dim, Arm::Bright][usize::from(kani::any::<u8>() % 3)];
-        let start = [Start::Wait, Start::Calm, Start::Busy][usize::from(kani::any::<u8>() % 3)];
-        let Some(pair) = Pair::plan(arm, start, drive, peak, budget) else {
-            // No pair without a reason for none.
-            assert!(
-                arm == Arm::Asleep
-                    || start != Start::Calm
-                    || bright_start(drive, peak, budget).is_none()
-            );
-            return;
-        };
-        assert!(arm != Arm::Asleep && start == Start::Calm);
-        let bright = bright_start(drive, peak, budget).unwrap();
-        let (dim_first, bright_first) = (
-            Pair {
-                first: drive,
-                second: bright,
-            },
-            Pair {
-                first: bright,
-                second: drive,
-            },
-        );
-        assert_eq!(
-            pair,
-            if arm == Arm::Dim {
-                dim_first
-            } else {
-                bright_first
-            }
-        );
-        assert!(pair.most(SESSION_RESERVE) <= budget);
-        kani::cover!(arm == Arm::Bright, "bright first");
-        kani::cover!(arm == Arm::Dim, "dim first");
-    }
-
-    /// For every level check a session can count: a pair is in its first
-    /// phase, then switches to its second drive once, is in its second,
-    /// and is over, each for as many checks as the phase is long.
-    #[kani::proof]
-    fn a_pairs_phases_follow_each_other() {
-        let pair = Pair {
-            first: kani::any(),
-            second: kani::any(),
-        };
-        let checks: u8 = kani::any();
-        let expected = if checks < PAIR_PHASE_CHECKS {
-            PairStep::Within(1)
-        } else if checks == PAIR_PHASE_CHECKS {
-            PairStep::Switch(pair.second)
-        } else if checks < 2 * PAIR_PHASE_CHECKS {
-            PairStep::Within(2)
-        } else {
-            PairStep::Over
-        };
-        assert_eq!(pair.step(checks), expected);
-        kani::cover!(
-            checks == 2 * PAIR_PHASE_CHECKS - 1,
-            "the second phase's last check"
-        );
     }
 
     /// For every count of busy checks among a session's: calm means busy
@@ -3094,7 +2730,7 @@ mod proofs {
         kani::assume(schedule.as_of() <= now && now < UPTIME);
         let (outcome, background, before) = any_end();
         if background {
-            let _ = schedule.begin(before.asleep);
+            let _ = schedule.begin();
             assert!(schedule.consistent());
         }
         schedule.ended(now, led_seconds, outcome, background, before);
@@ -3126,7 +2762,7 @@ mod proofs {
         let (outcome, background, before) = any_end();
         kani::assume(!matches!(outcome, Outcome::Reading(_)));
         if background {
-            let _ = schedule.begin(before.asleep);
+            let _ = schedule.begin();
         }
         schedule.read_earlier(at, kani::any(), background, before);
         assert!(schedule.consistent());

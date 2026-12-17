@@ -250,12 +250,13 @@ on-time counters let a single dev-kit measurement settle it.
 
 ### The LED budget, overdue and brighter
 
-(The brighter *phases* at a session's end are gone since 0.11.3-rc.3;
-brighter here is now only the bright arm's start.)
+(Nothing is brighter any more: the brighter *phases* at a session's end
+are gone since 0.11.3-rc.3, and the brighter starts with 0.12.3; see
+the end of this section.)
 
 `heart_schedule::LED_BUDGET` caps the LED at 300 s an hour, counted at
-12.5 mA's rate: a second at 30 mA counts 2.4, at 40 mA 3.2
-(`budget_seconds`). On the assumption above, a budget second costs
+12.5 mA's rate: a second at 30 mA would count 2.4, at 40 mA 3.2
+(`budget_seconds`), but a session on a wrist stays at 12.5 mA. On the assumption above, a budget second costs
 ~2.6 mA·s of LED, plus up to ~0.18 mA·s of chip and I2C polling (0.11 mA
 and ~0.07 mA, per real second, which is at most one per budget second).
 So the cap is ~0.23 mA on average, ~5.6 mAh a day. (It was 180 s,
@@ -274,22 +275,20 @@ there end in a second or two, so it costs nothing there; what can reach
 the worst case is a wrist that won't read all day, or a still surface
 that reflects the LED like skin.
 
-Awake, every other round of background sessions (a scheduled one and its
-retries) starts at 30 mA (`heart_schedule::Arm`, an experiment). That
-doesn't move the cap, only how soon it's reached: a 30 s desk session
-that fails costs 72 budget seconds rather than 30, ~0.03 mAh more. At
-~3 bright sessions an hour over 8 desk hours, ~0.7 mAh a day.
-
-The logging build (0.11.3-rc.5 on) instead runs every session that
-starts on a calm wrist at both drives, 13 s each, to settle the
-experiment within a session (`heart_schedule`'s "Both drives in one
-session"), and nothing else above 12.5 mA. That doesn't move the cap
-either: a failing session costs 49 or 54 budget seconds, where the arms'
-cost 30 and 72 by turns. What costs more is a session that reads early,
-which now runs both phases (~26 s) rather than ending at ~11. Replayed
-over the sealed watch's sessions of 2026-11-16 to 21, the LED spends
-~5,530 budget seconds a day rather than ~4,260, **~1 mAh a day more**,
-for the week or two the test runs.
+From 0.10 to 0.12.3-rc.3 a brighter LED was an experiment: awake, every
+other round of background sessions (a scheduled one and its retries)
+started at 30 mA, and from 0.11.3-rc.5 the logging build instead ran
+every session that started on a calm wrist at both drives, 13 s each,
+whatever it had read. Neither moved the cap, only how soon it was
+reached. The pairs answered it: of 1,461, the bright phase alone read in
+144 and the dim alone in 139, so more light doesn't read more, and from
+0.12.3 every session starts at its level's drive, 12.5 mA on a wrist,
+in both builds (`heart_schedule`'s "The LED's drive"). In the sealed
+watch's log of 0.12.3-rc.3 (111 hours) the experiment took 14 s of LED
+an hour for second phases after the first had read, and the brighter
+drives another 54 budget seconds an hour, together about a sixth of the
+LED's charge: **~0.10 % of the battery an hour** of the ~0.9 that
+watch uses.
 
 ### A desk that won't read
 
@@ -373,10 +372,7 @@ can be replayed. Per overdue hour awake on a wrist that never reads, at
 So a walk (mostly the second row) gets half as many tries again for
 the LED it had, and the worst hour costs ~0.12 mAh more: **~1.9 mAh
 over 16 waking hours** that are all overdue and all failing, about 1%
-of the battery. On the bright arm, 11 tries of 30 s at 30 mA would be
-790 budget seconds, past the doubled cap's 600, so there the cap binds
-and some tries start at 20 or 12.5 mA instead (`bright_start`); none
-is held back. The caps (`LED_BUDGET`, `OVERDUE_BUDGET`) are unchanged,
+of the battery. The caps (`LED_BUDGET`, `OVERDUE_BUDGET`) are unchanged,
 and so is the worst case above, ~0.46 mA.
 
 Asleep, sessions are timed to the phone's 5-minute buckets
@@ -831,7 +827,8 @@ before 3–4, since they're bigger wins than their effort.
   give-up at a desk (the give-up dropped after 0.10.0-rc.3, to try through
   movement, with the budget raised to 300 s/h; the wait for a calm start
   capped at two minutes after rc.4). Every LED millisecond since has
-  been at 12.5 mA, but for 0.10's brighter-LED experiment.
+  been at 12.5 mA, but for the brighter-LED experiment of 0.10 to
+  0.12.3-rc.3.
 
 ### Step 4: the floor (`#5`, `#6`)
 

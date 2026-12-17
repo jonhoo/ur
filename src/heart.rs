@@ -15,14 +15,9 @@
 //!   ([`heart_schedule::Schedule::after_run`]), for up to [`SESSION_LIMIT`] or
 //!   until it has a reading (typically ~11 s), carrying on through
 //!   movement (see `heart_schedule`'s "Trying through movement"), unless
-//!   it's plainly getting nowhere ([`heart_schedule::hopeless`]); awake,
-//!   every other round of tries (a scheduled session and its retries)
-//!   starts with a brighter LED (see [`Arm`]), an experiment; the logging
-//!   build instead runs a session that starts on a calm wrist at both
-//!   drives, one after the other, and logs what each made of it (see
-//!   [`Paired`], and `heart_schedule`'s "Both drives in one session"), and
-//!   logs the accelerometer's samples through every awake session (see
-//!   `trace_accel`), and
+//!   it's plainly getting nowhere ([`heart_schedule::hopeless`]); the
+//!   logging build logs the accelerometer's samples through every awake
+//!   session (see `trace_accel`), and
 //! - while the clock face is showing (see
 //!   [`crate::heart_reading::set_watching`]), continuously,
 //!   since then someone is looking at the number, and
@@ -62,9 +57,7 @@ use crate::activity;
 // hardware, so the simulator runs it too.
 use crate::heart_reading::{WAKE, on_charger, publish};
 pub use crate::heart_reading::{wake, worn};
-use crate::heart_schedule::{self, Arm, Before, Charger, Outcome, Schedule, Start};
-#[cfg(feature = "field-log")]
-use crate::heart_schedule::{Pair, PairStep};
+use crate::heart_schedule::{self, Before, Charger, Outcome, Schedule, Start};
 use crate::i2c::Device;
 use crate::ppg::{Consensus, Conversions, Ppg, Rejection};
 use crate::workout::Through;
@@ -544,9 +537,9 @@ struct Level {
 /// sessions.
 ///
 /// These only follow the light level, which on a wrist sits at the second
-/// (12.5 mA ×2: 1,600-4,000) whatever the pulse. A background session on
-/// the bright arm starts with the drive alone raised, keeping the gain
-/// (see [`heart_schedule::bright_start`]).
+/// (12.5 mA ×2: 1,600-4,000) whatever the pulse, and starting a session
+/// brighter than its level read no more (see `heart_schedule`'s "The LED's
+/// drive").
 ///
 /// TODO: gain ×64 (HGAIN 0b100) exists too; try it if ×8 at 40 mA is ever
 /// not enough.
@@ -622,21 +615,6 @@ const _: () = {
 // Stepping up from a weak signal can't land in saturation, nor the other
 // way round, or the level would bounce between two for the whole session.
 const _: () = assert!(NO_CONTACT < NO_SKIN && NO_SKIN < WEAK && 2 * WEAK < SATURATED);
-// A bright start's predicted peak stays clear of where the level check
-// steps back down.
-const _: () = assert!(heart_schedule::BRIGHT_PEAK_LIMIT < SATURATED);
-// A paired session's phase holds three windows and no more. The third
-// comes before the level check that ends the phase can (a verdict that
-// came with the very sample that completes that check would be dropped at
-// the switch), and the fourth would only come after it, even if every
-// check ran two samples over its second (one poll can complete several).
-#[cfg(feature = "field-log")]
-const _: () = {
-    let phase = heart_schedule::PAIR_PHASE_CHECKS as usize;
-    let third = crate::ppg::FIRST_WINDOW + 2 * crate::ppg::ESTIMATE_EVERY;
-    assert!(third < phase * LEVEL_CHECK_SAMPLES as usize);
-    assert!(third + crate::ppg::ESTIMATE_EVERY > phase * (LEVEL_CHECK_SAMPLES as usize + 2));
-};
 // The budget's reserve is a whole session (see `SESSION_RESERVE`).
 const _: () = assert!(SESSION_LIMIT.as_secs() == heart_schedule::SESSION_RESERVE as u64);
 // A session gives up for want of a window only once several could have
@@ -846,11 +824,6 @@ pub async fn heart_task(i2c: Device) {
     // Starting at ×2 (12.5 mA): where on-wrist readings settled anyway, so
     // the first second isn't spent climbing to it.
     let mut good_level = 1;
-    // The light on skin: the last second's peak of the last session that
-    // didn't end off the wrist, scaled to 12.5 mA ×1 (0: none yet), to
-    // tell whether a bright arm's start would saturate. Unknown, it starts
-    // bright anyway, and steps back down if it saturates.
-    let mut skin_peak = 0u32;
     // When to measure in the background. Its first session is due at once,
     // so the clock face has a number soon after boot.
     let mut schedule = Schedule::new();
@@ -1052,34 +1025,16 @@ pub async fn heart_task(i2c: Device) {
         let background = due.is_some();
         let asleep = activity::asleep();
         let mut level = good_level;
-        let base = LEVELS[level].drive;
         let budget = schedule.budget(uptime());
         // What the last run knew of the wearer's resting heart rate, if
         // the schedule doesn't have it yet: here for the line below, as
         // the reading itself is still seconds away.
         take_up_resting(&mut schedule);
-        // The round of tries and its arm (a watched session is in neither),
-        // and the drive it starts at.
-        let (round, arm) = match due {
-            Some(_) => schedule.begin(asleep),
-            None => (0, Arm::Dim),
+        // The round of tries (a watched session is in none).
+        let round = match due {
+            Some(_) => schedule.begin(),
+            None => 0,
         };
-        // The light a bright start should expect at this level.
-        let expected = (skin_peak << LEVELS[level].gain)
-            * heart_schedule::DRIVE_CURRENT[usize::from(base)]
-            / heart_schedule::DRIVE_CURRENT[0];
-        #[cfg(not(feature = "field-log"))]
-        let drive = match arm {
-            Arm::Bright => heart_schedule::bright_start(base, expected, budget).unwrap_or(base),
-            Arm::Dim | Arm::Asleep => base,
-        };
-        // The logging build compares the drives within a session instead
-        // (see `Paired`): one that starts awake on a calm wrist runs both,
-        // its round's arm first, and every other stays at its level's.
-        #[cfg(feature = "field-log")]
-        let pair = due.and_then(|(_, start, _)| Pair::plan(arm, start, base, expected, budget));
-        #[cfg(feature = "field-log")]
-        let drive = pair.map_or(base, |pair| pair.first);
         if let Some((why, start, waited)) = due {
             let (awake, asleep) = schedule.resting();
             // Everything a field log needs to judge the schedule by,
@@ -1088,42 +1043,21 @@ pub async fn heart_task(i2c: Device) {
             // that took, and how long ago the last reading was (half an
             // hour or more: overdue). How it ended, and its LED time, are
             // on the line that ends it. The first part is as it has been
-            // since 0.10, for what reads older logs.
+            // since 0.10, for what reads older logs, but that those name
+            // the round's arm before the drive (`Dim`, `Bright` or
+            // `Asleep`: the brighter LED's experiment, to 0.12.3-rc.3).
             info!(
-                "heart: due ({}); budget {} s, resting {}/{}; round {} {} drive {}; {=str} start after {=u8} s, {=u16} min since a reading",
+                "heart: due ({}); budget {} s, resting {}/{}; round {} drive {}; {=str} start after {=u8} s, {=u16} min since a reading",
                 why,
                 budget,
                 awake,
                 asleep,
                 round,
-                arm,
-                drive,
+                LEVELS[level].drive,
                 if start == Start::Calm { "calm" } else { "busy" },
                 waited,
                 (schedule.since_reading(uptime()) / 60).min(u32::from(u16::MAX)) as u16
             );
-        }
-        // Whether the session is paired, and if not, why not, so that what
-        // reads the log can count what the test leaves out. (An asleep
-        // session never is, and doesn't say so.)
-        #[cfg(feature = "field-log")]
-        if let Some((_, start, _)) = due
-            && !asleep
-        {
-            match pair {
-                Some(pair) => info!(
-                    "heart: paired session, drive {=u8} then {=u8}",
-                    pair.first, pair.second
-                ),
-                None => info!(
-                    "heart: not paired ({=str})",
-                    if start == Start::Calm {
-                        "no brighter drive"
-                    } else {
-                        "busy start"
-                    }
-                ),
-            }
         }
         // An effort's session (or one looked at during an effort): said
         // here, as it has no `due` line, and ends on a line of its own.
@@ -1151,33 +1085,22 @@ pub async fn heart_task(i2c: Device) {
         let started = Instant::now();
         crate::power::count(crate::power::Count::HeartSessions);
         // Asleep, the wrist's movement is turning over, which isn't what
-        // the experiment is after: no samples (~50 KB of log a night).
+        // the samples are for: none (~50 KB of log a night).
         #[cfg(feature = "field-log")]
         if !asleep {
             ACCEL.store(ACCEL_SESSION, Ordering::Relaxed);
         }
         // What the session spends of the budget, at 12.5 mA's rate (see
-        // `heart_schedule::budget_seconds`): a bright start costs more.
+        // `heart_schedule::budget_seconds`).
         let mut spent = 0;
-        let mut peak = 0;
         let outcome = measure(
             &mut hrs,
             &mut level,
-            drive,
             &mut conversions,
             // Awake, and the schedule's: such a session ends early if it's
-            // getting nowhere (see `heart_schedule::hopeless`). Not a
-            // paired one, though: which sessions were cut short would
-            // depend on what the first phase's drive made of the wrist,
-            // and a comparison of what's left would lean the other way.
-            #[cfg(not(feature = "field-log"))]
-            (background && !asleep),
-            #[cfg(feature = "field-log")]
-            (background && !asleep && pair.is_none()),
+            // getting nowhere (see `heart_schedule::hopeless`).
+            background && !asleep,
             &mut spent,
-            &mut peak,
-            #[cfg(feature = "field-log")]
-            pair,
         )
         .await;
         // The accelerometer's next samples still overlap the session.
@@ -1190,14 +1113,6 @@ pub async fn heart_task(i2c: Device) {
             Ok(Ended::Measured(_) | Ended::Faded | Ended::Charger(Some(_)))
         ) {
             good_level = level;
-        }
-        // (Not the light on a cradle, or in the hand that put it there.)
-        if !matches!(
-            outcome,
-            Ok(Ended::NoContact | Ended::TooBright | Ended::Charger(_)) | Err(())
-        ) && peak > 0
-        {
-            skin_peak = peak;
         }
         // A few tries at once, then every second (see `maybe_lit`). Only
         // the first try's failed transfer is logged, then this line, and
@@ -1575,44 +1490,23 @@ enum Ended {
 
 /// One measurement session: turn the sensor on, sample until we have a
 /// reading (and keep going while someone's watching), adjusting the level
-/// as needed. It starts at `drive`, the level's or a bright arm's (see
-/// [`Arm`]). `stop_early`: whether it may end before its time if it's getting nowhere
-/// (see [`heart_schedule::hopeless`]), which an awake background session
-/// may. `spent` is set to what the session cost the budget, and `skin_peak` to
-/// its last second's peak, scaled to 12.5 mA ×1. In the logging build,
-/// `pair` is the two drives it runs a phase at each, if it's paired (see
-/// [`Paired`]); `drive` is then the first.
-// One argument over clippy's seven, in the logging build alone: the pair
-// is the session's as the drive is, and bundling the two for that build
-// would only hide which is which.
-#[cfg_attr(feature = "field-log", allow(clippy::too_many_arguments))]
+/// as needed. `stop_early`: whether it may end before its time if it's
+/// getting nowhere (see [`heart_schedule::hopeless`]), which an awake
+/// background session may. `spent` is set to what the session cost the
+/// budget.
 async fn measure(
     hrs: &mut Hrs3300,
     level: &mut usize,
-    drive: u8,
     conversions: &mut Conversions,
     stop_early: bool,
     spent: &mut u32,
-    skin_peak: &mut u32,
-    #[cfg(feature = "field-log")] pair: Option<Pair>,
 ) -> Result<Ended, ()> {
-    // The LED's drive: `LEVELS[*level]`'s, unless the session started
-    // brighter (see `heart_schedule::bright_start`), keeping the gain.
-    let mut drive = drive;
-    let at = |level: usize, drive: u8| Level {
-        drive,
-        gain: LEVELS[level].gain,
-    };
-    hrs.on(at(*level, drive)).await?;
+    hrs.on(LEVELS[*level]).await?;
     // Ends the LED's on-time when the session returns, however it returns.
-    let mut led = LedMeter::new(drive, spent);
+    let mut led = LedMeter::new(LEVELS[*level].drive, spent);
     conversions.restart();
     let mut ppg = Ppg::new();
-    let mut consensus = Agreement {
-        session: Consensus::new(),
-        #[cfg(feature = "field-log")]
-        paired: Paired::new(pair),
-    };
+    let mut consensus = Consensus::new();
     let started = Instant::now();
     // The latest reading, once there is one, and how many level checks
     // (seconds) ago it came; saturating.
@@ -1660,16 +1554,7 @@ async fn measure(
             }
             return Ok(Ended::Charger(measured));
         }
-        // A pair under way runs both its phases, reading or none (the
-        // reading was published as it came): what the second phase makes
-        // of the wrist is half of what the session is for. Within the
-        // session's time, which the phases fit well inside unless the
-        // sensor's conversions stalled.
-        #[cfg(feature = "field-log")]
-        let pairing = consensus.paired.plan.is_some() && elapsed < SESSION_LIMIT;
-        #[cfg(not(feature = "field-log"))]
-        let pairing = false;
-        let ended = if watching() || pairing {
+        let ended = if watching() {
             None
         } else if let Some(bpm) = measured {
             Some(if since_read < FRESH_CHECKS {
@@ -1681,7 +1566,7 @@ async fn measure(
             // Out of time, and that's the end of it. (Up to 0.11.3-rc.2 a
             // session on a calm wrist with a faint pulse went on here for
             // 15 s with a brighter LED, once or twice: 1 of 12 such phases
-            // read. See `heart_schedule::bright_start`.)
+            // read. See `heart_schedule`'s "The LED's drive".)
             Some(Ended::TimedOut {
                 calm: heart_schedule::calm_throughout(busy, checks),
             })
@@ -1747,9 +1632,9 @@ async fn measure(
             // `debug::skin_forced`): as far as the level goes, the light
             // is then always enough, neither stepping up nor ending the
             // session for no skin. Half the ADC's range is above `WEAK`
-            // and every no-skin threshold, scaled to any drive at the
-            // gains it applies to (at most 6,540, at ×4 and 40 mA). (The
-            // saturation check stays: it goes by the peak.)
+            // and every no-skin threshold at the gains it applies to (at
+            // most 2,044, at ×4). (The saturation check stays: it goes by
+            // the peak.)
             #[cfg(feature = "debug-input")]
             let mean = if crate::debug::skin_forced() {
                 mean.max(FULL_SCALE / 2)
@@ -1760,7 +1645,7 @@ async fn measure(
             if traced {
                 debug!(
                     "heart: level {}, mean {}, peak {}, ambient {}, period {} µs",
-                    at(*level, drive),
+                    LEVELS[*level],
                     mean,
                     peak,
                     ambient,
@@ -1770,86 +1655,24 @@ async fn measure(
             }
             #[cfg(feature = "field-log")]
             if traced {
-                trace_level_samples(at(*level, drive), ambient, conversions.period_us(), &second);
+                trace_level_samples(LEVELS[*level], ambient, conversions.period_us(), &second);
             }
             second.clear();
-            let before = (*level, drive);
+            let before = *level;
             if peak >= SATURATED {
-                if drive != LEVELS[*level].drive {
-                    // Too bright after all: back to the session's level,
-                    // for good.
-                    drive = LEVELS[*level].drive;
-                } else if *level == 0 {
+                if *level == 0 {
                     return Ok(Ended::TooBright);
-                } else {
-                    *level -= 1;
                 }
-            } else if LEVELS[*level].drive == 0
-                && mean * heart_schedule::DRIVE_CURRENT[0]
-                    < (NO_SKIN << LEVELS[*level].gain)
-                        * heart_schedule::DRIVE_CURRENT[usize::from(drive)]
-            {
+                *level -= 1;
+            } else if LEVELS[*level].drive == 0 && mean < NO_SKIN << LEVELS[*level].gain {
                 // Off the wrist: little light comes back at the lowest
-                // current (scaled to a brighter one); skin reflects
-                // several times more.
+                // current; skin reflects several times more.
                 return Ok(Ended::NoContact);
             } else if mean < WEAK && *level + 1 < LEVELS.len() {
                 *level += 1;
             } else if mean < NO_CONTACT {
                 return Ok(Ended::NoContact);
             }
-            if *level != before.0 {
-                // Any brighter drive was the old level's.
-                drive = LEVELS[*level].drive;
-            }
-            // A paired session's phases (see `Paired`). The switch between
-            // them is a change of drive like the ones above, and is made
-            // the same way below: the sensor set anew, and the conversions'
-            // timing, the estimator (its filters, and the LED's first,
-            // darker conversion) and the pairs of windows in a row all
-            // started over. Nothing here needs more settling than that.
-            // The sensor has no gain control of its own, only this one;
-            // and where field logs have a drive change on a still wrist
-            // (the late brighter phases, up to 0.11.3-rc.2), one
-            // conversion lies between the two levels and the next is at
-            // the new one, to within the slow droop every session starts
-            // with (2,450, then 2,772, then 7,148, 7,135, 7,131 at 30 mA):
-            // the one conversion `ppg::WARMUP` drops, before the filters
-            // are primed and given half a second (`ppg::SETTLE`).
-            #[cfg(feature = "field-log")]
-            if let Some(plan) = consensus.paired.plan {
-                if (*level, drive) != before {
-                    // The light didn't suit the phase's drive (it clipped,
-                    // or the level control stepped): the phases are no
-                    // longer the two drives at one gain, so the session
-                    // goes on as any other, at its level's drive.
-                    info!("heart: pair void (level moved)");
-                    consensus.paired.plan = None;
-                } else {
-                    match plan.step(checks) {
-                        PairStep::Within(_) => {}
-                        PairStep::Switch(second) => {
-                            consensus.paired.phase_over(1, at(*level, drive), checks);
-                            drive = second;
-                        }
-                        PairStep::Over => {
-                            consensus.paired.phase_over(2, at(*level, drive), checks);
-                            consensus.paired.plan = None;
-                        }
-                    }
-                }
-            }
-            // Once its pair is over, a session that someone watches goes
-            // back to its level's drive, should the second phase have been
-            // the bright one: it may stay on for minutes. (One that nobody
-            // watches is over with its pair, or within 4 s of it, which a
-            // switch would only waste.)
-            #[cfg(feature = "field-log")]
-            if consensus.paired.plan.is_none() && drive != LEVELS[*level].drive && watching() {
-                drive = LEVELS[*level].drive;
-            }
-            *skin_peak = (peak >> LEVELS[before.0].gain) * heart_schedule::DRIVE_CURRENT[0]
-                / heart_schedule::DRIVE_CURRENT[usize::from(before.1)];
             (peak, sum, count) = (0, 0, 0);
             // Getting nowhere on a busy wrist: stop here, and leave the
             // LED time to a try at a better moment. Looked at once, at
@@ -1865,10 +1688,10 @@ async fn measure(
             {
                 return Ok(Ended::Hopeless { busy });
             }
-            if (*level, drive) != before {
-                debug!("heart: switching to level {}", at(*level, drive));
-                hrs.on(at(*level, drive)).await?;
-                led.switch(drive);
+            if *level != before {
+                debug!("heart: switching to level {}", LEVELS[*level]);
+                hrs.on(LEVELS[*level]).await?;
+                led.switch(LEVELS[*level].drive);
                 conversions.restart();
                 ppg.reset();
                 // Windows either side aren't in a row, to pair.
@@ -1885,7 +1708,6 @@ async fn measure(
         // over. (Counted here, before this window is judged; an accepted
         // one resets it below.)
         unaccepted = unaccepted.saturating_add(1);
-        consensus.window();
         if unaccepted > AGREE_WITHIN {
             consensus.expire();
             unaccepted = 0;
@@ -1911,7 +1733,7 @@ async fn measure(
                 bpm, estimate.quality, calm
             );
             if let Some(bpm) = consensus.push_faint(bpm, calm, activity::asleep()) {
-                measured = Some(read(bpm, measured, started, at(*level, drive), conversions));
+                measured = Some(read(bpm, measured, started, LEVELS[*level], conversions));
                 since_read = 0;
             }
             continue;
@@ -1956,200 +1778,18 @@ async fn measure(
         // Both ways to agree are told of the window. A strong pair only
         // counts on a wrist that isn't stepping (see
         // `STRONG_STEPLESS_POLLS`), and the usual agreement comes first.
-        let (usual, strong) = consensus.push(
-            bpm,
-            estimate.quality,
-            calm,
-            activity::stepless_polls() >= STRONG_STEPLESS_POLLS,
-        );
+        let strong = consensus
+            .push_strong(bpm, estimate.quality)
+            .filter(|_| activity::stepless_polls() >= STRONG_STEPLESS_POLLS);
+        let usual = consensus.push(bpm, calm);
         if usual.is_none() && strong.is_some() {
             // So a field log says which readings the rule made.
             debug!("heart: strong pair");
         }
         if let Some(bpm) = usual.or(strong) {
-            measured = Some(read(bpm, measured, started, at(*level, drive), conversions));
+            measured = Some(read(bpm, measured, started, LEVELS[*level], conversions));
             since_read = 0;
         }
-    }
-}
-
-/// What a session's windows agree on: [`Consensus`], which every window's
-/// verdict is told to, and in the logging build a paired session's own
-/// account of its phase alongside (see [`Paired`]), told the same.
-struct Agreement {
-    session: Consensus,
-    #[cfg(feature = "field-log")]
-    paired: Paired,
-}
-
-impl Agreement {
-    /// A window has a verdict, whatever it is.
-    fn window(&mut self) {
-        #[cfg(feature = "field-log")]
-        {
-            self.paired.windows = self.paired.windows.saturating_add(1);
-        }
-    }
-
-    /// See [`Consensus::reject`].
-    fn reject(&mut self) {
-        self.session.reject();
-        #[cfg(feature = "field-log")]
-        self.paired.alone.reject();
-    }
-
-    /// See [`Consensus::expire`].
-    fn expire(&mut self) {
-        self.session.expire();
-        #[cfg(feature = "field-log")]
-        self.paired.alone.expire();
-    }
-
-    /// See [`Consensus::push_faint`].
-    fn push_faint(&mut self, bpm: f32, calm: bool, asleep: bool) -> Option<u8> {
-        #[cfg(feature = "field-log")]
-        {
-            self.paired.faint = self.paired.faint.saturating_add(1);
-            let alone = self.paired.alone.push_faint(bpm, calm, asleep);
-            self.paired.reads(alone);
-        }
-        self.session.push_faint(bpm, calm, asleep)
-    }
-
-    /// An accepted window: both ways it may agree with earlier ones are
-    /// told of it, the usual ([`Consensus::push`]) and the strong pair
-    /// ([`Consensus::push_strong`]), which only counts if the wrist is
-    /// `stepless` (see [`STRONG_STEPLESS_POLLS`]). Returns each one's
-    /// reading; the usual comes first.
-    fn push(
-        &mut self,
-        bpm: f32,
-        quality: f32,
-        calm: bool,
-        stepless: bool,
-    ) -> (Option<u8>, Option<u8>) {
-        #[cfg(feature = "field-log")]
-        {
-            self.paired.accepted = self.paired.accepted.saturating_add(1);
-            let strong = self
-                .paired
-                .alone
-                .push_strong(bpm, quality)
-                .filter(|_| stepless);
-            let usual = self.paired.alone.push(bpm, calm);
-            self.paired.reads(usual.or(strong));
-        }
-        let strong = self.session.push_strong(bpm, quality).filter(|_| stepless);
-        (self.session.push(bpm, calm), strong)
-    }
-}
-
-// ==============================================================================
-// Both drives in one session (the logging build)
-// ==============================================================================
-
-/// A paired session's account of the phase it's in: what that phase's
-/// windows would have made of the wrist had the session been the phase
-/// alone, for the field log to compare the two drives by (see
-/// `heart_schedule`'s "Both drives in one session" for the why, and for
-/// what becomes of the reading).
-///
-/// "Alone" is a [`Consensus`] of the phase's own, started afresh with it
-/// and told every verdict the session's is. In the first phase the two
-/// can't differ. In the second, the session's still holds the first's
-/// accepted windows, for three that agree across the switch (which is
-/// today's rule, and the wearer's reading), while this one knows only
-/// what its own drive saw.
-///
-/// Each phase ends on a line of the log:
-///
-/// `heart: pair phase N at D/G: W windows, A accepted, F faint; read B
-/// BPM at window K (check C)` (or `; no reading (check C)`): the phase (1
-/// or 2), its drive and gain, the windows it judged (three, unless
-/// conversions stalled), how many of them were accepted and how many
-/// faint, and the phase's own first reading with the window that made it
-/// (the second comes 10.5 s into the phase, the third at 12.5 s); `C` is
-/// the session's level check the phase ended at. The windows' own lines
-/// (their rate and quality, or why they were rejected) and the samples
-/// lie between the session's start, the first phase's line and the
-/// second's, at `debug` and `trace`, for anything else to be worked out
-/// from: the pulse's size and the noise around it, say, which cost
-/// nothing to log that way.
-///
-/// A pair that doesn't run its course says `heart: pair void (level
-/// moved)`, or ends as its session does (no skin, the charger, the
-/// sensor lost) without a phase's line.
-///
-/// Only the logging build has any of this: 48 bytes of static RAM (the
-/// task's future), which the `compare` build doesn't have to spare, and
-/// ~1.1 KB of flash; other builds have nothing to say it with.
-#[cfg(feature = "field-log")]
-struct Paired {
-    /// The two drives, while the pair is under way: none if the session
-    /// isn't paired, or once its pair is over, or void.
-    plan: Option<Pair>,
-    /// What the phase's windows agree on by themselves.
-    alone: Consensus,
-    /// The phase's windows so far: all, and those the estimator accepted
-    /// or found faint (the faint ones before the wrist's movement has its
-    /// say, the accepted after: see `measure`).
-    windows: u8,
-    accepted: u8,
-    faint: u8,
-    /// The phase's own first reading, in BPM (0: none yet).
-    read: u8,
-    /// Which of the phase's windows made that reading (from 1).
-    read_window: u8,
-}
-
-#[cfg(feature = "field-log")]
-impl Paired {
-    fn new(plan: Option<Pair>) -> Self {
-        Self {
-            plan,
-            alone: Consensus::new(),
-            windows: 0,
-            accepted: 0,
-            faint: 0,
-            read: 0,
-            read_window: 0,
-        }
-    }
-
-    /// Notes what the phase's own windows read at the latest, if anything
-    /// (and if it's the phase's first).
-    fn reads(&mut self, alone: Option<u8>) {
-        if let Some(bpm) = alone
-            && self.read == 0
-        {
-            self.read = bpm;
-            self.read_window = self.windows;
-        }
-    }
-
-    /// Logs `phase`'s account as it ends, at the session's level check
-    /// number `checks`, and starts the next one's.
-    fn phase_over(&mut self, phase: u8, level: Level, checks: u8) {
-        if self.read == 0 {
-            info!(
-                "heart: pair phase {=u8} at {=u8}/{=u8}: {=u8} windows, {=u8} accepted, {=u8} faint; no reading (check {=u8})",
-                phase, level.drive, level.gain, self.windows, self.accepted, self.faint, checks
-            );
-        } else {
-            info!(
-                "heart: pair phase {=u8} at {=u8}/{=u8}: {=u8} windows, {=u8} accepted, {=u8} faint; read {=u8} BPM at window {=u8} (check {=u8})",
-                phase,
-                level.drive,
-                level.gain,
-                self.windows,
-                self.accepted,
-                self.faint,
-                self.read,
-                self.read_window,
-                checks
-            );
-        }
-        *self = Self::new(self.plan);
     }
 }
 

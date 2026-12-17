@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """The paired LED test's verdict, from a decoded field log.
 
-The logging build (0.11.3-rc.5 on) runs an awake heart rate session that
-starts on a calm wrist at two LED drives, one after the other: 13 s at
-its level's drive (12.5 mA, "dim") and 13 s at a brighter one (30 mA, or
-20 mA where 30 would be too much light or budget; "bright"), which goes
-first taking turns by round. Each phase logs what its own three windows
-made of the wrist, as if the session had been that phase alone (see
-`heart_schedule`'s "Both drives in one session", and `heart::Paired`).
-This reads those lines and compares the two phases of each session.
+The logging build of 0.11.3-rc.5 to 0.12.3-rc.3 ran an awake heart rate
+session that started on a calm wrist at two LED drives, one after the
+other: 13 s at its level's drive (12.5 mA, "dim") and 13 s at a brighter
+one (30 mA, or 20 mA where 30 would be too much light or budget;
+"bright"), which went first taking turns by round. Each phase logged
+what its own three windows made of the wrist, as if the session had been
+that phase alone. This reads those lines and compares the two phases of
+each session. (The test has ended, without the brighter drive reading
+more: see `heart_schedule`'s "The LED's drive". This is for those
+versions' logs.)
 
 Usage:
     python3 -I scripts/led-paired.py LOG [LOG ...] [--drives 0,2] [--resamples N]

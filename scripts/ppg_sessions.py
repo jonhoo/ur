@@ -17,10 +17,11 @@ before 0.10's brighter phases have it from the level lines too), and
 before it ran out (0.10 to 0.11.3-rc.2; the replay leaves these out, as
 sessions no longer do it): the same session, its flags carried over. A segment after a level change within a session
 (a bright start stepping back down, say) carries them over too, marked
-`cont`. Awake background sessions from 0.10's LED experiment (see
-`heart_schedule::Arm`) say their arm, `arm=dim` or `arm=bright`, and
+`cont`. Awake background sessions from the brighter LED's experiment
+(0.10 to 0.12.3-rc.3; see `heart_schedule`'s "The LED's drive") say
+their arm, `arm=dim` or `arm=bright`, and
 background sessions after 0.10.0-rc.3 their round of tries, `round=N`
-(numbered from boot, wrapping at 65536), whose sessions share an arm.
+(numbered from boot, wrapping at 65536), whose sessions shared an arm.
 A segment the accelerometer counted steps through says how many,
 `steps=N` (from its polls' `activity: … N new steps` lines, at `debug`):
 the replay takes no strong pair (see `ppg::Consensus::push_strong`) from
@@ -132,9 +133,9 @@ for n, base, up, line in log:
         period, asleep, drive, arm, round_, length = 37500.0, False, 0, None, None, None
     if "heart: due (" in line:
         due_at = up
-        m = re.search(r"; (?:round (\d+) )?(Asleep|Dim|Bright) drive \d(?: (Usual|Longer))?", line)
+        m = re.search(r"; (?:round (\d+) )?(?:(Asleep|Dim|Bright) )?drive \d(?: (Usual|Longer))?", line)
         round_ = m[1] if m else None
-        arm = m[2].lower() if m and m[2] != "Asleep" else None
+        arm = m[2].lower() if m and m[2] and m[2] != "Asleep" else None
         length = m[3].lower() if m and m[3] else None
     if "sleep: asleep now" in line:
         asleep = True

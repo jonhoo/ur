@@ -542,7 +542,8 @@ const CALM: u16 = 150;
 /// `brighter` if the segment carries on the one before it with a brighter
 /// LED (which sessions did up to 0.11.3-rc.2, and no longer do: the replay
 /// leaves those out), `cont` if it carries on after a level change, and `arm=dim` or `arm=bright` for an awake background
-/// session in the LED experiment (see `heart_schedule::Arm`), with its
+/// session in the LED experiment (0.10 to 0.12.3-rc.3; see
+/// `heart_schedule`'s "The LED's drive"), with its
 /// `round=N` of tries (logs after 0.10.0-rc.3), and `steps=N` if steps
 /// were counted while it ran.
 struct Recorded {
@@ -774,7 +775,8 @@ fn reading(
     None
 }
 
-/// One arm of the LED experiment (see `heart_schedule::Arm`), over a
+/// One arm of the LED experiment (0.10 to 0.12.3-rc.3; see
+/// `heart_schedule`'s "The LED's drive"), over a
 /// replay: what the sessions that started on it made of their LED, and
 /// its rounds of tries.
 #[derive(Default)]
@@ -1421,8 +1423,8 @@ mod tests {
         assert_eq!(gives_up(&pulse, &windows), None);
     }
 
-    /// The LED experiment's arms (see `heart_schedule::Arm`) and rounds
-    /// parse.
+    /// The LED experiment's arms (in logs of 0.10 to 0.12.3-rc.3) and
+    /// rounds parse.
     #[test]
     fn arms_are_parsed() {
         let line = "1 70 37500.0 none 2500 2510 | 30 | background drive=2 arm=bright";

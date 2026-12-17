@@ -1169,7 +1169,13 @@ Some host-test crates replay decoded logs, to tune against real wrists:
   longest gaps. `scripts/ppg_sessions.py` and `host-tests/ppg` replay
   the sessions themselves as before.
 
-  For 0.10's LED experiment (`heart_schedule::Arm`), the replay's last
+  A brighter LED was an experiment from 0.10 to 0.12.3-rc.3, which
+  ended without it reading more (see `heart_schedule`'s "The LED's
+  drive"): every session now starts at its level's drive, 12.5 mA on a
+  wrist, and the `due` line no longer has an `ARM` (`Dim`, `Bright` or
+  `Asleep`) before its `drive`. What follows is for those versions'
+  logs. For 0.10's rounds, awake, taking turns at starting two drive
+  settings up, the replay's last
   lines compare the awake background sessions that started dim with
   those that started bright: sessions, readings (replayed, and as
   recorded), readings per minute of LED (and per minute at 12.5 mA's
@@ -1185,15 +1191,17 @@ Some host-test crates replay decoded logs, to tune against real wrists:
   brighter after`: 1 of 12 such phases read, and they're gone; the
   replay leaves them out of older logs.)
 
-  From 0.11.3-rc.5 the logging build asks the experiment's question
-  within a session instead (`heart_schedule`'s "Both drives in one
-  session"): rounds taking turns couldn't answer it in under six weeks,
+  From 0.11.3-rc.5 to 0.12.3-rc.3 the logging build asked the
+  experiment's question
+  within a session instead: rounds taking turns couldn't answer it in
+  under six weeks,
   as one moment's wrist differs from the next far more than the LED
-  could change it. An awake background session from a calm start runs
+  could change it. An awake background session from a calm start ran
   13 s at its level's drive and 13 s at the brighter one, the round's
-  `ARM` saying which comes first (`Dim`: 12.5 mA first), and every other
-  session stays at 12.5 mA, so the `due` line's `ARM` no longer means a
-  bright session. The lines:
+  `ARM` saying which came first (`Dim`: 12.5 mA first), and every other
+  session stayed at 12.5 mA, so those logs' `ARM` doesn't mean a
+  bright session. Of 1,461 pairs, the bright phase alone read in 144 and
+  the dim alone in 139. The lines:
 
   - `heart: paired session, drive A then B` after the `due` line, or
     `heart: not paired (busy start)` (or `(no brighter drive)`: the
@@ -1208,9 +1216,9 @@ Some host-test crates replay decoded logs, to tune against real wrists:
 
   A reading is logged (and published) as it comes, `heart: N BPM after
   S s` for the session's first and `heart: N BPM` at `debug` for any
-  later one; a paired session runs both phases whatever it has read, so
-  one that reads at 10 s still ends at 26. `scripts/led-paired.py`
-  (not in the repository) compares the phases: which read, with McNemar's
+  later one; a paired session ran both phases whatever it had read, so
+  one that read at 10 s still ended at 26. `scripts/led-paired.py`
+  compares the phases: which read, with McNemar's
   test and an interval; window quality; the pulse against the noise from
   the samples; and how many more pairs it needs.
 

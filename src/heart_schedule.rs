@@ -159,17 +159,15 @@
 //! rc.5 to 0.11.3-rc.2, not at all once a reading was overdue, see the
 //! next section). At a desk, calm comes within the two minutes 71% of the
 //! time, so most sessions still start calm; walking, 31%.
-//! ([`bright_start`] is as before.)
 //!
 //! What it costs: the schedule makes the same tries, just without the
 //! wait. At its worst, a day on a wrist never calm long enough (walking,
 //! or busy hands) and never reading, which until now started no session
 //! at all, makes the overdue desk's six 30 s tries an hour: 180 s of LED at
-//! 12.5 mA, or 432 budget seconds if its round is on the bright arm,
-//! ~0.14-0.34 mAh an hour, ~2.2-5.4 mAh over 16 waking hours. Against how
+//! 12.5 mA, ~0.14 mAh an hour, ~2.2 mAh over 16 waking hours. Against how
 //! long calm took in the field logs, a day at a desk or walking once overdue
-//! makes ~1 or ~2.3 more tries an hour than it did, ~0.35-0.8 and
-//! ~0.9-2.1 mAh more over 16 hours (dim to bright). (See docs/power-plan.md.)
+//! makes ~1 or ~2.3 more tries an hour than it did, ~0.35 and ~0.9 mAh
+//! more over 16 hours. (See docs/power-plan.md.)
 //! Those were the figures at six overdue tries an hour; for what they are
 //! now, see [`OVERDUE_RETRY`].
 //!
@@ -557,9 +555,8 @@ const SEED_AGREEMENT: u8 = 6;
 /// but a bad day (a fidgety wrist failing session after session) can't
 /// drain more than ~0.23 mA on average.
 ///
-/// Seconds at the lowest drive, 12.5 mA, which is all sessions use but
-/// for the bright arm (see [`Arm`]):
-/// a second at 30 mA costs 2.4 (see [`budget_seconds`]).
+/// Seconds at the lowest drive, 12.5 mA, which is all a session on a
+/// wrist uses: a second at 30 mA would cost 2.4 (see [`budget_seconds`]).
 ///
 /// It was 180 s (what the fixed schedule this replaced spent at worst, six
 /// failing 30 s sessions an hour) while a session at a desk stopped within
@@ -567,10 +564,8 @@ const SEED_AGREEMENT: u8 = 6;
 /// movement" in the module docs), a desk hour of glances (~13 s each) and
 /// rounds of tries that read at the third goes past 180: simulated over 8
 /// hours with a glance every 7.5 minutes, 180 held back 29 of 54 sessions
-/// until the budget had earned them (31 of 51 all on the bright arm), and
-/// 300 none of 78 (17 of 78). (An overdue desk's tries on the bright arm
-/// don't all fit the doubled budget at 30 mA since they came every five
-/// minutes: see [`OVERDUE_RETRY`].) The user would rather spend battery than lose readings: the cap
+/// until the budget had earned them, and 300 none of 78. The user would
+/// rather spend battery than lose readings: the cap
 /// goes from ~3.3 to ~5.6 mAh a day, and what an hour at a desk actually
 /// spends is in docs/power-plan.md.
 pub const LED_BUDGET: u32 = 300;
@@ -592,9 +587,8 @@ const _: () = assert!(SESSION_RESERVE <= LED_BUDGET);
 /// How long without a reading (any, watched or not; or since boot) before
 /// one is overdue, asleep or awake. Overdue, the [`LED_BUDGET`] doubles
 /// ([`OVERDUE_BUDGET`]) and a failure is retried within [`OVERDUE_RETRY`],
-/// so that more sessions, and more of them brighter (see
-/// [`bright_start`]), have a go, until a reading comes and it all returns
-/// to normal.
+/// so that more sessions have a go, until a reading comes and it all
+/// returns to normal.
 ///
 /// Half an hour. Awake, readings come every 2-20 minutes when they come at
 /// all, and failures back off 5, 10, 20 minutes, so half an hour is two or
@@ -667,12 +661,7 @@ pub const OVERDUE_BUDGET: u32 = 2 * LED_BUDGET;
 /// So a walk, mostly the second row, gets half as many tries again for the
 /// LED it had, and the worst hour costs 0.12 mAh more than before:
 /// ~1.9 mAh over 16 waking hours, were every one of them overdue and
-/// failing, of the battery's ~170. On the bright arm (see [`Arm`]) a 30 s
-/// try costs 72 budget seconds, and 11 of those an hour would be 790, more
-/// than [`OVERDUE_BUDGET`]'s 600: there the budget binds, as it's meant
-/// to, and [`bright_start`] starts some tries at 20 mA or 12.5 mA rather
-/// than hold any back, so the bright arm's worst hour is the budget's,
-/// ~0.46 mAh, as it already was.
+/// failing, of the battery's ~170.
 ///
 /// Not sooner than five minutes: at two or three, a busy wrist's tries
 /// would pass the doubled budget at 12.5 mA too, and then it's the budget,
@@ -931,14 +920,11 @@ pub struct Schedule {
     tokens: u16,
     /// When `tokens` was last brought up to date.
     refilled_at: u32,
-    /// The LED experiment's rounds (see [`Arm`]): the latest round's
-    /// number (0: none yet), whether it's still going (no reading since
-    /// it started), whether it has chosen its awake arm yet, and whether
-    /// the arm last chosen was bright.
+    /// The rounds of tries (see [`Schedule::begin`]): the latest round's
+    /// number (0: none yet), and whether it's still going (no reading
+    /// since it started).
     round: u16,
     in_round: bool,
-    armed: bool,
-    bright: bool,
     /// The charger, as last told (see [`Schedule::charger`]).
     power: Power,
 }
@@ -971,9 +957,6 @@ impl Schedule {
             refilled_at: 0,
             round: 0,
             in_round: false,
-            armed: false,
-            // So that the first round to choose is dim, as before.
-            bright: true,
             power: Power::Away,
         }
     }
@@ -1228,7 +1211,7 @@ impl Schedule {
                 // No longer overdue: back to the usual budget (see
                 // `OVERDUE`), keeping no more than it holds.
                 self.last_reading = now;
-                // The round of tries is over, watched or not (see `Arm`).
+                // The round of tries is over, watched or not.
                 self.in_round = false;
                 self.tokens = self.tokens.min(LED_BUDGET as u16);
                 self.failures = 0;
@@ -1373,8 +1356,7 @@ impl Schedule {
         };
         let (resting_awake, resting_asleep) = (resting(), resting());
         let mut flag = || any() & 1 != 0;
-        let (off_wrist, elevated, in_round, armed, bright) =
-            (flag(), flag(), flag(), flag(), flag());
+        let (off_wrist, elevated, in_round) = (flag(), flag(), flag());
         let power = [Power::Away, Power::On, Power::Left][(any() % 3) as usize];
         Self {
             last: any(),
@@ -1390,8 +1372,6 @@ impl Schedule {
             refilled_at: any(),
             round: any() as u16,
             in_round,
-            armed,
-            bright,
             power,
         }
     }
@@ -1533,12 +1513,12 @@ impl Schedule {
     /// `present`; returns what that means for measuring (see [`Charger`]).
     ///
     /// On the charger, nothing is measured, and nothing about the
-    /// schedule changes: the back-off, the budget, and the LED experiment's
-    /// round stay as they were, as no session says anything about a wrist
-    /// there. Except that its arrival ends a round of tries under way, as a
-    /// reading would (see [`Arm`]): tries before and after a charge are on
-    /// different wrists, as far as the experiment goes, and a round made of
-    /// both would compare nothing.
+    /// schedule changes: the back-off and the budget stay as they were, as
+    /// no session says anything about a wrist there. Except that its
+    /// arrival ends a round of tries under way, as a reading would (see
+    /// [`Schedule::begin`]): tries before and after a charge are on
+    /// different wrists, and a round made of both would say nothing of
+    /// either.
     ///
     /// Taken off it, nothing is measured for [`CHARGER_SETTLE`], and then
     /// the schedule starts over, as if a reading had come as the power
@@ -1726,7 +1706,7 @@ fn moved(active_polls: u8, asleep: bool) -> bool {
 /// which the usual back-off is for.
 ///
 /// (Up to 0.11.3-rc.2 it also decided whether a session that ran out of
-/// time might go on with a brighter LED: see [`bright_start`].)
+/// time might go on with a brighter LED: see "The LED's drive" below.)
 pub fn calm_throughout(busy: u8, checks: u8) -> bool {
     u16::from(busy) * 4 <= u16::from(checks)
 }
@@ -1749,21 +1729,37 @@ pub fn hopeless(busy: u8, checks: u8) -> bool {
 }
 
 // ==============================================================================
-// A brighter LED (an experiment)
+// The LED's drive, and rounds of tries
 // ==============================================================================
+//
+// Every session starts at its level's drive, 12.5 mA on a wrist, and only
+// `heart`'s level control moves it from there. More light was tried three
+// ways, and none read more:
+//
+// - 0.10 to 0.12.3-rc.3: every other round of awake tries started two
+//   drive settings up (30 mA). Over 494 rounds (2026-11-07 to 21) a bright
+//   round's first try read 55% of the time against a dim one's 49% (95%
+//   interval of the difference -3 to +15 points), and by the end of a
+//   round there was no difference at all.
+// - 0.11.3-rc.5 to 0.12.3-rc.3, in the logging build: a session that
+//   started awake on a calm wrist ran 13 s at each drive, one after the
+//   other, and logged what each phase's windows would have read alone. Of
+//   1,461 such pairs the bright phase alone read in 144 and the dim alone
+//   in 139, for a sixth of the LED's charge (~0.10 % of the battery an
+//   hour).
+// - Up to 0.11.3-rc.2 a session that ran out its 30 s on a calm wrist
+//   also went on for up to two 15 s phases at a brighter drive: 1 of 12
+//   recorded read, the pulse over the light level rose from 4.7 to 5.7
+//   per mille and the windows' quality not at all (0.21 to 0.22).
+//
+// So a faint pulse's noise isn't the sensor's own, which more light would
+// lift it out of, and the charge goes to more tries instead.
 
 /// The LED's current at each drive setting (`heart`'s PDRIVE 0..=3), in
 /// tenths of a milliamp, from the HRS3300 datasheet: 12.5, 20, 30, 40 mA.
 /// The light that comes back, and so the counts, scale with it (as far as
 /// the datasheet goes).
 pub const DRIVE_CURRENT: [u32; 4] = [125, 200, 300, 400];
-
-/// The highest a bright start's peak may be expected to reach, in counts:
-/// half the 14-bit ADC's range. The prediction scales the last second's
-/// peak with the current, and the LED's light may not be quite linear in
-/// it, while the level check steps back down at 90% of full scale; half
-/// leaves the pulse and a shift of the sensor room before that.
-pub const BRIGHT_PEAK_LIMIT: u32 = 1 << 13;
 
 /// What `millis` of LED at `drive` cost the [`LED_BUDGET`], which counts
 /// seconds at the lowest drive (12.5 mA), rounded up.
@@ -1775,322 +1771,23 @@ pub fn budget_seconds(drive: u8, millis: u32) -> u32 {
     weighted.div_ceil(1000 * u64::from(DRIVE_CURRENT[0])) as u32
 }
 
-/// The drive an awake background session in the experiment's bright arm
-/// should start at, rather than its level's `drive` (see [`Arm`]):
-/// two settings up (30 mA from 12.5), or one if the `peak` expected at
-/// `drive` (the last session's last second, scaled to this level) would
-/// pass [`BRIGHT_PEAK_LIMIT`] at 30 mA, or none; and only if the
-/// `budget` covers a whole session (`SESSION_RESERVE` seconds) at it.
-///
-/// The question: does more light lift a faint pulse out of the noise? A
-/// still wrist at a desk, or lying awake, had a pulse of 2.9-5 counts on a
-/// light level of 1,600-4,000 at 12.5 mA (2026-11-09), and the level
-/// control never moves off its lowest drive there, as that only steps up
-/// for a level under ~1,000. If the noise is the sensor's own (shot noise,
-/// or the ADC's), 30 mA would raise the pulse 2.4× against noise that
-/// grows only ~1.5×; if it's the light itself flickering, or the tendons
-/// and fingers moving the sensor, it gains nothing.
-///
-/// From the start, not late: up to 0.11.3-rc.2 a session that ran out its
-/// 30 s on a calm wrist, its last window faint or aperiodic, also went on
-/// for up to two 15 s phases at a brighter drive (`brighter`). On the
-/// sealed watch (2026-11-07 to 16) no reading followed such a phase, and
-/// replayed, 1 of the 12 recorded read; the pulse over the light level
-/// rose from 4.7‰ to 5.7‰ and the windows' quality not at all (0.21 to
-/// 0.22). So the late phases are gone, and their LED time goes to
-/// another try instead. The arms' own verdict so far is no better (bright
-/// rounds read a busy wrist 22% of the time against 21%, and no more
-/// accurately), but they stay for now:
-///
-/// TODO: decide the arms too. If bright starts are dropped, sessions are
-/// 12.5 mA throughout, and [`budget_seconds`] is just seconds.
-///
-/// TODO: once the arms have answered that, start bright only when a
-/// reading looks hard on a calm wrist (the last session failed, or read a
-/// faint pulse, i.e. a small peak-to-mean against its DC), rather than
-/// every other awake round: where a dim session reads easily, the light
-/// only costs charge and risks saturating. Every other round for now, for
-/// a quicker comparison (user, 2026-11-09).
-pub fn bright_start(drive: u8, peak: u32, budget: u32) -> Option<u8> {
-    step_up(drive, peak, |next| {
-        budget >= budget_seconds(next, SESSION_RESERVE * 1000)
-    })
-}
-
-/// Which LED a background session starts with: the experiment comparing a
-/// brighter LED with the usual one where readings are hardest, at a desk.
-///
-/// Awake, *rounds* take turns: one starts at its level's drive (`Dim`,
-/// 12.5 mA on a wrist), the next two drive settings up (`Bright`, 30 mA;
-/// see [`bright_start`] for when it's 20 mA or the usual drive after all),
-/// keeping the gain. Taking turns rather than all bright gives a field log
-/// both, at the same desk on the same day, under the same rules, so it can
-/// say whether more light reads more (and for what LED) instead of
-/// comparing days whose wrists differ. If it does, half the desk rounds
-/// have it meanwhile; if it doesn't, half pay for it.
-///
-/// A round is a reading's worth of tries: the background session the
-/// schedule had due for its own reasons, and every one after it (retried,
-/// overdue) until a reading, background or watched, ends it (see
-/// [`Schedule::begin`]). Its first awake session chooses the
-/// arm, and the rest keep it. Taking turns by session instead (0.10.0-rc.3)
-/// handed each try's retry to the other arm, so whenever a round's first
-/// try failed and its retry read, the next round's first try was on the
-/// same arm as this one's: in a field log (2026-11-10), one arm got nearly
-/// all the first tries, which come at the scheduled time and were often cut
-/// short by movement, and the other the retries, which wait for a still
-/// moment. By round, both arms get first tries and retries alike, and a
-/// round's outcome (read or not, after how many tries and how much LED) is
-/// what to compare.
-///
-/// Strict turns rather than a pseudo-random choice per round: nothing the
-/// wrist does decides a round's parity (a round ends at a reading, not at
-/// a time), so turns carry no bias, and they keep a short log's arms
-/// even.
-///
-/// Asleep (`Asleep`), sessions stay at their level's drive, as night
-/// readings come 88% of the time without it, and an asleep session doesn't
-/// choose its round's arm (an awake one later in the round does). Watched
-/// sessions stay there too, as they're not in the comparison.
-///
-/// The logging build makes something else of the arms, while it's
-/// settling this: there a round's arm only says which drive a session
-/// that started on a calm wrist has *first*, as it runs both (see
-/// [`Pair`]), and every other session stays at its level's drive.
-///
-/// TODO: once field logs have judged it, make the winner the rule.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(target_os = "none", derive(defmt::Format))]
-pub enum Arm {
-    Asleep,
-    Dim,
-    Bright,
-}
-
 impl Schedule {
-    /// Starts a background session (`asleep`, if the sleep classifier
-    /// thinks so): its round, numbered from 1 since boot (wrapping), and
-    /// its [`Arm`]. A round starts with the first session after a reading
-    /// (or boot), and an awake round alternates its arm with the last
-    /// awake one's, dim first.
-    pub fn begin(&mut self, asleep: bool) -> (u16, Arm) {
+    /// Starts a background session: its round, numbered from 1 since boot
+    /// (wrapping), for the field log to group tries by.
+    ///
+    /// A round is a reading's worth of tries: the background session the
+    /// schedule had due for its own reasons, and every one after it
+    /// (retried, overdue) until a reading, background or watched, ends it
+    /// (see [`Schedule::ended`]), or the charger does (see
+    /// [`Schedule::charger`]). Its outcome (read or not, after how many
+    /// tries and how much LED) is what a field log compares schedules by.
+    pub fn begin(&mut self) -> u16 {
         if !self.in_round {
             self.round = self.round.wrapping_add(1);
             self.in_round = true;
-            self.armed = false;
         }
-        if asleep {
-            return (self.round, Arm::Asleep);
-        }
-        if !self.armed {
-            self.bright = !self.bright;
-            self.armed = true;
-        }
-        let arm = if self.bright { Arm::Bright } else { Arm::Dim };
-        (self.round, arm)
+        self.round
     }
-}
-
-// ==============================================================================
-// Both drives in one session (the experiment, paired; the logging build's)
-// ==============================================================================
-//
-// Rounds taking turns couldn't settle the experiment: over 494 of them
-// (2026-11-07 to 21) a bright round's first try read 55% of the time
-// against a dim one's 49% (+6 points, 95% interval -3 to +15), and by the
-// end of a round there was no difference at all. The arms compare
-// different moments, and whether a wrist reads varies far more from one
-// moment to the next (a still wrist's signal comes and goes over minutes)
-// than any LED could change it, so a difference of that size would need
-// ~1,100 rounds an arm, six weeks, while the bright arm costs ~5 mAh a
-// day, a quarter of the LED's charge.
-//
-// The same moment at both drives needs far fewer. So, in the logging
-// build, a session that starts awake on a calm wrist runs a *phase* at
-// each drive, one after the other ([`PAIR_PHASE_CHECKS`] seconds each),
-// and logs what each made of it by itself: the windows it judged, and
-// whether they'd have made a reading under the usual rules had the
-// session been that phase alone. Whatever the wrist was doing in those
-// 26 s, both drives saw nearly the same of it, so the comparison is
-// within the session (did one phase read where the other didn't?), and
-// what the sessions differ in drops out. Which drive goes first takes
-// turns by round, as the arms did and for the same reason (see [`Arm`]):
-// the second phase has a wrist that has been still 13 s longer, and
-// windows of its own, so order matters, and turns even it out.
-//
-// Only the logging build: the sealed watch runs it, and a build without
-// a field log has nowhere to say what the phases found, so it would pay
-// for the second phase (see below) and learn nothing. Other builds keep
-// the rounds' arms as they were until this is decided.
-//
-// The reading mustn't pay for it:
-//
-// - Every rule that makes a reading applies as it always did, to the
-//   session as a whole: a reading is published the moment the windows
-//   agree, in either phase, or across both (the three accepted windows
-//   that agree needn't be one phase's, as they needn't be one level's
-//   when the level control steps mid-session).
-// - A session that has read still runs both phases, which is what the
-//   test costs (below); if both read, both are published as they come,
-//   and the session's reading, for the schedule and the minute's history,
-//   is the later one. That's what a session that goes on after a reading
-//   has always done (someone looking at the clock face gets every one),
-//   and neither drive has a better claim: against a Garmin, the arms'
-//   readings were equally far off.
-// - A session with no reading by the end of the second phase carries on
-//   at that drive to its usual 30 s, as it would have.
-//
-// What a session loses is the windows that would have spanned the switch:
-// samples at two drives aren't comparable, so the estimator starts over
-// (its filters primed afresh, the LED's first conversion dropped, half a
-// second of settling: see `ppg::WARMUP` and `SETTLE`), exactly as it does
-// when the level control changes the gain, and the second phase's first
-// window comes 8.5 s after the switch. Of the logs' sessions that started
-// calm (435, 2026-11-16 to 21), 31% read within 13 s and 14% later, at
-// 14-28 s; the second phase reads some of those, having 13-17 s of its
-// own, but not the ones whose only clean stretch straddles the switch.
-// The field log says how many: compare the paired sessions' readings with
-// those 44% (`scripts/led-paired.py` does).
-//
-// What's kept of the experiment's safeguards: the bright drive is still
-// [`bright_start`]'s, so 20 mA rather than 30 where 30 would be expected
-// to pass [`BRIGHT_PEAK_LIMIT`] or the budget doesn't cover a whole
-// session at it, and where even 20 mA wouldn't do, the session isn't
-// paired at all, and runs at its level's drive. (A paired session costs
-// at most 54 budget seconds, 13 s at 12.5 mA and 17 at 30, less than the
-// 72 its budget must hold.) A phase that saturates, or whose level the
-// level control changes, ends the pair there (`heart` says so in the
-// log), and the session goes on as any other.
-//
-// What it replaces, in the logging build: the arms' own comparison. A
-// session that isn't paired (a busy start) stays at its level's drive
-// whichever arm its round is on, so nothing is brighter than 12.5 mA but
-// a pair's bright phase.
-//
-// What it costs: the same sessions as the logs' (2026-11-16 to 21: 143
-// awake background sessions a day, 91 of them from a calm start), run this
-// way, spend ~5,530 budget seconds of LED a day where the arms spent
-// ~4,260, 30% more, or ~1 mAh a day at the ~2.8 mA a session draws (every
-// session at 12.5 mA would be ~2,820). A failing session costs what the
-// arms' did between them (30 s, 13 of them at one drive and 17 at the
-// other, where the arms alternated 30 s at each). The difference is the
-// sessions that read within their first phase, 31% of the calm starts,
-// which run ~26 s rather than ~11; busy starts no longer at 30 mA give a
-// third of it back. It's a week or two's cost, not a standing one (see
-// `scripts/led-paired.py` for how many sessions settle it).
-//
-// TODO: take this out again once the field log has answered it, with the
-// arms, or with whichever of them lost.
-
-/// Level checks (seconds) a paired session spends at each drive.
-///
-/// Three windows' worth: half a second of warming up and settling, the
-/// first window 8 s later, and two more at 2 s each, 12.5 s in all. So
-/// every way the windows have of agreeing can happen within a phase (two
-/// in a row on a calm wrist, at 10.5 s; a strong pair; three that agree),
-/// which is what makes "would this phase alone have read?" a fair
-/// question, and 31% of the logs' calm sessions read within it (88% of
-/// all readings come by 14 s). Longer phases don't fit: two of 15 s, a
-/// fourth window each, would overrun a session's 30 s. (10 s each, as
-/// first proposed, holds one window, which can never make a reading.)
-#[cfg(any(feature = "field-log", not(target_os = "none")))]
-pub const PAIR_PHASE_CHECKS: u8 = 13;
-
-/// The two drives of a paired session, in the order it runs them: its
-/// level's (12.5 mA on a wrist) and [`bright_start`]'s.
-#[cfg(any(feature = "field-log", not(target_os = "none")))]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Pair {
-    pub first: u8,
-    pub second: u8,
-}
-
-/// What a paired session does at one of its level checks.
-#[cfg(any(feature = "field-log", not(target_os = "none")))]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PairStep {
-    /// Carry on, within the first phase (1) or the second (2).
-    Within(u8),
-    /// The first phase is over: switch to the second's drive.
-    Switch(u8),
-    /// The second phase is over, and with it the pair.
-    Over,
-}
-
-#[cfg(any(feature = "field-log", not(target_os = "none")))]
-impl Pair {
-    /// The pair for a background session on `arm` that started as
-    /// `start`, at a level whose drive is `drive`, with `peak` and
-    /// `budget` as for [`bright_start`]; or none, if the session isn't
-    /// one to pair: asleep, started on a busy wrist (where little reads at
-    /// any drive, and what moves the wrist changes within seconds, so the
-    /// phases wouldn't have seen the same), or with no brighter drive to
-    /// be had.
-    ///
-    /// The round's arm goes first: dim on a `Dim` round, bright on a
-    /// `Bright` one.
-    pub fn plan(arm: Arm, start: Start, drive: u8, peak: u32, budget: u32) -> Option<Self> {
-        if start != Start::Calm {
-            return None;
-        }
-        let bright = bright_start(drive, peak, budget)?;
-        match arm {
-            Arm::Asleep => None,
-            Arm::Dim => Some(Self {
-                first: drive,
-                second: bright,
-            }),
-            Arm::Bright => Some(Self {
-                first: bright,
-                second: drive,
-            }),
-        }
-    }
-
-    /// What to do at the session's level check number `checks` (from 1),
-    /// the phases being [`PAIR_PHASE_CHECKS`] each from the session's
-    /// start.
-    pub fn step(self, checks: u8) -> PairStep {
-        if checks < PAIR_PHASE_CHECKS {
-            PairStep::Within(1)
-        } else if checks == PAIR_PHASE_CHECKS {
-            PairStep::Switch(self.second)
-        } else if checks < 2 * PAIR_PHASE_CHECKS {
-            PairStep::Within(2)
-        } else {
-            PairStep::Over
-        }
-    }
-
-    /// The most a paired session can cost the budget (see
-    /// [`budget_seconds`]): a phase at the first drive, and the rest of
-    /// `session` seconds at the second. (For the host tests, which check
-    /// it against what [`bright_start`] asks of the budget.)
-    #[cfg(not(target_os = "none"))]
-    pub fn most(self, session: u32) -> u32 {
-        let phase = u32::from(PAIR_PHASE_CHECKS);
-        budget_seconds(self.first, phase * 1000)
-            + budget_seconds(self.second, session.saturating_sub(phase) * 1000)
-    }
-}
-
-// Both phases fit a session, with time to spare for the level checks
-// running a little over a second each.
-#[cfg(any(feature = "field-log", not(target_os = "none")))]
-const _: () = assert!(2 * PAIR_PHASE_CHECKS as u32 + 2 <= SESSION_RESERVE);
-
-/// The brightest drive up to two settings above `drive` at which `peak`,
-/// scaled by the current, stays within [`BRIGHT_PEAK_LIMIT`], and that
-/// `affordable` allows.
-fn step_up(drive: u8, peak: u32, affordable: impl Fn(u8) -> bool) -> Option<u8> {
-    // As in `budget_seconds`; and from 254 on, the range below overflows.
-    debug_assert!(drive <= 3, "drive {drive} isn't a setting");
-    let now = DRIVE_CURRENT[usize::from(drive & 3)];
-    (drive + 1..=(drive + 2).min(3)).rev().find(|&next| {
-        let current = DRIVE_CURRENT[usize::from(next)];
-        let predicted = u64::from(peak) * u64::from(current) / u64::from(now);
-        predicted <= u64::from(BRIGHT_PEAK_LIMIT) && affordable(next)
-    })
 }
 
 /// Moves a resting estimate towards a resting reading: the running median

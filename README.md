@@ -51,9 +51,8 @@ on top:
   wrist is still, or two minutes on if it never is, and keeps going for
   up to 30 s even if you start typing again, as a moment's calm may
   come; if 19 s of a busy wrist have shown no sign of a pulse, it stops
-  there and saves the light for the next try. Awake, every other
-  reading's tries start with a brighter LED, an experiment to see if
-  that reads better at a desk. After twenty minutes without a reading, it
+  there and saves the light for the next try. After twenty minutes
+  without a reading, it
   also tries whenever your wrist goes still, and after half an hour
   every 5 minutes besides, and may spend up to twice the LED time until
   one comes. After a minute or more at running pace, it tries as soon as
