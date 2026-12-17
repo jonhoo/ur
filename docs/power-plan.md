@@ -248,6 +248,80 @@ the chip. Polling I2C every 10 ms adds ~0.07 mA (E). If the LED is
 cheaper than that, the heart-rate rows shrink. Either way, step 0's LED
 on-time counters let a single dev-kit measurement settle it.
 
+It isn't cheaper. A fit of 451 logged hours of the sealed watch
+(2026-12-17, `tmp/battery-half/report.md`) puts a second of LED at
+0.0015 % of the battery, about 10 mA while a session runs, 3.5 times the
+figure above, and the LED at about half of all that watch uses. The
+next section says why: the datasheet's 2.6 mA can't be for the steady
+drive `heart` uses.
+
+### The LED's on-time
+
+Measured on the dev kit, 2026-12-17, with no meter: a build that swept
+the sensor's settings, each for 4.5 s after 3 s off, twelve times round,
+and read the battery through the SAADC all the while (8 conversions
+every 2.5 ms; the first 1.5 s of each phase left out). The *sag* is the
+battery's voltage off minus on, ± its standard error. At 40 mA, where
+it's largest:
+
+| Setting | HRS period | LED lit, if only in conversions | Sag, mV |
+|---|---:|---:|---:|
+| 14 bits, no wait | 25 ms | 1 | 26.5 ± 0.2 |
+| 14 bits, 12.5 ms wait (**what `heart` uses**) | 37.5 ms | 2/3 | 16.9 ± 0.2 |
+| 13 bits, 12.5 ms wait | 25 ms | 1/2 | 11.6 ± 0.3 |
+| 14 bits, 50 ms wait | 75 ms | 1/3 | 7.2 ± 0.3 |
+| as used, `PDRIVER`'s low bits 0xE | 37.5 ms | | 17.3 ± 0.4 |
+| as used, `PDRIVER`'s low bits 0x8 (the datasheet's) | 37.5 ms | | 7.4 ± 0.2 |
+
+The first four lie on a line (sag ≈ 28.9 mV × the share lit − 2.4 mV),
+so:
+
+- **The LED is lit through each conversion and dark through the wait.**
+  As configured that's 25 of every 37.5 ms: 8.3 mA on average at the
+  12.5 mA setting, not the 2.6 mA assumed above.
+- **A conversion's length is the HRS resolution's** (the high nibble of
+  `RES`), 25 ms at 14 bits, halving or doubling with each bit. The ALS
+  nibble changes neither the period nor the sag.
+- **The datasheet's low bits, 0x8, light the LED for under half of each
+  conversion** (0.44 of 0xF's sag), which is where its 2.6 mA comes
+  from. But they measure something else: off a wrist the HRS channel
+  reads ~20-40 counts at ×8, where the steady 0xF reads ~1,860 at every
+  drive, so the modulated drive subtracts the background and the steady
+  one doesn't. 0xE is 0xF; the rest read under 160 counts, or (0x0)
+  leave the LED dark.
+
+What the dev kit couldn't say:
+
+- Anything about a wrist. Its sensor sees no skin, and nothing of its
+  own LED either (the counts don't move with the drive), so no setting's
+  signal could be judged, only its current.
+- The sag at 12.5 mA to better than ± 0.3 mV on 2.3 mV: a quarter less
+  light would move it ~0.7 mV, twice the error. The shares above are
+  measured at 40 mA and taken to hold at every drive, as they're the
+  chip's timing.
+- Milliamps. The sag isn't in proportion to the datasheet's currents
+  (2.3, 5.6, 9.9 and 16.9 mV at 12.5, 20, 30 and 40 mA), nor quite
+  after the −2.4 mV above is allowed for: either the lower drives draw
+  less than the datasheet says, or the cell's sag isn't linear at a few
+  mA. A meter would say.
+
+**So the LED's light per sample can't be cut to 3/4 at the 37.5 ms
+period `ppg` is built on.** What the chip offers instead, each needing
+something this plan doesn't have yet:
+
+| | LED per sample | LED per second | Period | Needs |
+|---|---:|---:|---:|---|
+| 13 bits, 12.5 ms wait | 1/2 | 3/4 | 25 ms | `ppg` at 40 Hz (its windows, filters and limits are in samples at 37.5 ms), and new recordings: the corpora can't be replayed at another rate or half the light |
+| 14 bits, 50 ms wait | 1 | 1/2 | 75 ms | `ppg` at 13.3 Hz (180 BPM is then 4.4 samples). The one option the recorded sessions can judge before any wrist does: every other sample of a recording is exactly what the sensor would have given |
+| Low bits 0x8 | under 1/2, background subtracted | under 1/2 | 37.5 ms | A wrist: nothing recorded says what it reads, and InfiniTime and wasp-os both left it for the steady drive |
+| 13 bits, 50 ms wait | 1/2 | 3/10 | 62.5 ms | Both of the first two |
+
+(13 bits at 37.5 ms would need a 25 ms wait, which the chip doesn't
+have: 0, 12.5, 50, 75 ms and up. Timing each conversion from the
+firmware instead, switching the sensor on and off around it, isn't an
+option either: the first conversion after switching on reads low,
+which is why `ppg::WARMUP` drops it.)
+
 ### The LED budget, overdue and brighter
 
 (Nothing is brighter any more: the brighter *phases* at a session's end

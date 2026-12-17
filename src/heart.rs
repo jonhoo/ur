@@ -497,8 +497,15 @@ const ENABLE_HEN: u8 = 0x80;
 /// Wait 12.5 ms between conversions (HWT = 0b110). With 25 ms conversions
 /// that's the 37.5 ms period [`ppg::NOMINAL_PERIOD_US`] assumes, ~27 Hz:
 /// fine resolution of the beat period (180 BPM is 9 samples), with the LED
-/// off a third of the time. (Whether the LED is off during the wait isn't
-/// documented.)
+/// off a third of the time. The datasheet doesn't say the LED is off
+/// during the wait, but a dev kit's battery does: its sag at 40 mA is
+/// 26.5 mV with no wait, 16.9 at 12.5 ms and 7.2 at 50 ms, a straight
+/// line in the conversion's share of the period (see docs/power-plan.md,
+/// "The LED's on-time").
+///
+/// The waits there are, besides: 0, 50, 75, 100, 200, 400 and 800 ms. None
+/// is 25 ms, which is what a 13-bit conversion would need to keep this
+/// period (see [`RES_14_BIT`]).
 const ENABLE_HWT_12_5_MS: u8 = 0x60;
 const ENABLE_PDRIVE1: u8 = 0x08;
 const PDRIVER_PDRIVE0: u8 = 0x40;
@@ -506,10 +513,29 @@ const PDRIVER_PON: u8 = 0x20;
 /// The datasheet says these bits are reserved but also recommends 0x8 in
 /// them. InfiniTime found that 0xF gives a steady LED drive through each
 /// conversion where 0x8 modulates it, so we follow that.
+///
+/// The modulated drive is no cheap way to less light. On a dev kit
+/// (2026-12-17; docs/power-plan.md, "The LED's on-time") 0x8 sags the
+/// battery 0.44 times as far as 0xF, so the LED is lit under half of each
+/// conversion, but it's another measurement: off a wrist the HRS channel
+/// reads ~20-40 counts at ×8 where 0xF reads ~1,860 at every drive, so
+/// 0x8 subtracts the background and 0xF doesn't. What a wrist reads that
+/// way nothing here has seen, the recorded sessions `ppg` is tuned on
+/// (host-tests/ppg) least of all. 0xE (wasp-os's) sags as 0xF does; the
+/// other values read under 160 counts, or (0x0) leave the LED dark.
 const PDRIVER_LOW_BITS: u8 = 0x0F;
 /// 14 bits for both channels: 25 ms per HRS conversion, the datasheet's
 /// characterised setting. (InfiniTime uses 15 bits, which takes about twice
 /// as long; 14 is plenty for a pulse that's ~1% of the level.)
+///
+/// The high nibble is the HRS channel's (the datasheet calls it
+/// reserved), and it alone sets how long a conversion takes and the LED
+/// is lit: on a dev kit, 13 bits there made the period 25 ms and the
+/// battery's sag that of half the time lit, 15 bits about 62.5 ms, and
+/// the ALS nibble changed neither. Each bit halves or doubles it, so there's no
+/// conversion 3/4 as long: less light per sample at this period isn't a
+/// setting the chip has (see docs/power-plan.md, "The LED's on-time", for
+/// what it has instead).
 const RES_14_BIT: u8 = 0x66;
 const FULL_SCALE: u32 = (1 << 14) - 1;
 
