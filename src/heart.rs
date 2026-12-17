@@ -58,6 +58,7 @@ use crate::activity;
 use crate::heart_reading::{WAKE, on_charger, publish};
 pub use crate::heart_reading::{wake, worn};
 use crate::heart_schedule::{self, Before, Charger, Outcome, Schedule, Start};
+use crate::heart_trial::{self, Arm};
 use crate::i2c::Device;
 use crate::ppg::{Consensus, Conversions, Ppg, Rate, Rejection};
 use crate::workout::Through;
@@ -70,7 +71,18 @@ use crate::workout::Through;
 /// says: someone's waiting for a reading (looking at the clock face, or at
 /// Gadgetbridge's live chart), or an effort is under way and due one.
 fn watching() -> bool {
-    crate::heart_reading::watching() || held()
+    crate::heart_reading::watching() || held() || bout().is_some()
+}
+
+/// The trial's bout under way, if there is one (see
+/// [`heart_trial::start_bout`]): which of the boot's it is, and its arm.
+/// For as long as it lasts the sensor is on, as for someone watching.
+/// Only the logging build has the trial, and the settings to start one.
+fn bout() -> Option<(u32, Arm)> {
+    #[cfg(feature = "field-log")]
+    return heart_trial::bout(uptime()).map(|(number, arm, _)| (number, arm));
+    #[cfg(not(feature = "field-log"))]
+    None
 }
 
 /// Whether a workout, and nothing else, keeps the sensor on: an effort
@@ -507,6 +519,9 @@ const ENABLE_HEN: u8 = 0x80;
 /// is 25 ms, which is what a 13-bit conversion would need to keep this
 /// period (see [`RES_14_BIT`]).
 const ENABLE_HWT_12_5_MS: u8 = 0x60;
+/// A wait of 50 ms (HWT = 0b101), for the trial's slower arms (see
+/// [`TIMINGS`]).
+const ENABLE_HWT_50_MS: u8 = 0x50;
 const ENABLE_PDRIVE1: u8 = 0x08;
 const PDRIVER_PDRIVE0: u8 = 0x40;
 const PDRIVER_PON: u8 = 0x20;
@@ -537,6 +552,12 @@ const PDRIVER_LOW_BITS: u8 = 0x0F;
 /// setting the chip has (see docs/power-plan.md, "The LED's on-time", for
 /// what it has instead).
 const RES_14_BIT: u8 = 0x66;
+/// 13 bits for the HRS channel: 12.5 ms per conversion, with half the
+/// counts for the same light (the trial's arm E).
+const RES_13_BIT: u8 = 0x56;
+/// The most a 14-bit conversion reads. The levels below are in its
+/// counts; a shorter conversion's are scaled to them (see
+/// [`Timing::counts`]).
 const FULL_SCALE: u32 = (1 << 14) - 1;
 
 /// Far longer than any transfer here takes (8 bytes at 250 kHz: ~0.4 ms).
@@ -547,9 +568,15 @@ const I2C_TIMEOUT: Duration = Duration::from_millis(50);
 /// they're the sample period, and everything counted in samples follows
 /// from that (see [`Rate`]).
 struct Timing {
+    /// The trial's arm this is (see [`heart_trial`]): its place in
+    /// [`TIMINGS`].
+    arm: Arm,
     /// `REG_RES`: the resolution, which sets the conversion's length (see
     /// [`RES_14_BIT`]).
     resolution: u8,
+    /// The HRS channel's bits at that resolution: a bit fewer is half
+    /// the counts for the same light (see [`Timing::counts`]).
+    bits: u8,
     /// `REG_ENABLE`'s HWT bits: the wait between conversions.
     wait: u8,
     /// The sample rate the two make, as `ppg` is told it.
@@ -560,13 +587,36 @@ struct Timing {
     poll: Duration,
 }
 
-/// 25 ms lit of every 37.5 ms.
-const TIMING: Timing = Timing {
-    resolution: RES_14_BIT,
-    wait: ENABLE_HWT_12_5_MS,
-    rate: &Rate::HZ_27,
-    poll: Duration::from_millis(10),
-};
+/// Each arm's timing, in the order of [`heart_trial::SHARES`]. The polls
+/// keep pace with the period, three or four to a conversion at each: a
+/// slower arm has no use for more, and each is the bus and the CPU awake
+/// for a moment.
+const TIMINGS: [Timing; heart_trial::ARMS.len()] = [
+    Timing {
+        arm: Arm::A,
+        resolution: RES_14_BIT,
+        bits: 14,
+        wait: ENABLE_HWT_12_5_MS,
+        rate: &Rate::HZ_27,
+        poll: Duration::from_millis(10),
+    },
+    Timing {
+        arm: Arm::B,
+        resolution: RES_14_BIT,
+        bits: 14,
+        wait: ENABLE_HWT_50_MS,
+        rate: &Rate::HZ_13,
+        poll: Duration::from_millis(20),
+    },
+    Timing {
+        arm: Arm::E,
+        resolution: RES_13_BIT,
+        bits: 13,
+        wait: ENABLE_HWT_50_MS,
+        rate: &Rate::HZ_16,
+        poll: Duration::from_millis(15),
+    },
+];
 
 impl Timing {
     /// Samples per signal-level check: a second's, at the nominal rate.
@@ -591,6 +641,24 @@ impl Timing {
         assert!(MOTION_HISTORY as u64 == window.div_ceil(second));
         // The sensor is polled several times a conversion.
         assert!(self.poll.as_micros() * 3 <= self.rate.period_us as u64);
+        // The rate is the arm's, and a sample fits the log's `u16` (see
+        // `trace_samples`) and scales up to 14 bits, not down.
+        assert!(self.rate.period_us == self.arm.period_us());
+        assert!(self.bits >= 12 && self.bits <= 14);
+    }
+
+    /// A raw sample, or a second's mean of them, in the 14-bit counts
+    /// that [`SATURATED`], [`WEAK`], [`NO_SKIN`] and [`NO_CONTACT`] are
+    /// in: doubled for each bit the conversion is short of 14, as half
+    /// the conversion's time gathers half the light. So every arm steps
+    /// its level, and ends a session off the wrist, at the same light.
+    const fn counts(&self, raw: u32) -> u32 {
+        raw << (14 - self.bits)
+    }
+
+    /// The timing of `arm`.
+    fn of(arm: Arm) -> &'static Self {
+        &TIMINGS[arm as usize]
     }
 }
 
@@ -694,7 +762,17 @@ const _: () = assert!(SESSION_LIMIT.as_secs() == heart_schedule::SESSION_RESERVE
 // that depends on it. (A second's sum of 18-bit samples fits `measure`'s
 // `u32` at any timing: there are at most `SECOND_SAMPLES` of them.)
 const _: () = assert!((heart_schedule::HOPELESS_CHECKS as u64) < SESSION_LIMIT.as_secs());
-const _: () = TIMING.check();
+const _: () = {
+    let mut i = 0;
+    while i < TIMINGS.len() {
+        TIMINGS[i].check();
+        // `Timing::of` finds an arm's by its place, which is its share's
+        // too (for `debug::trial_arm`, and the `power:` line's order).
+        assert!(TIMINGS[i].arm as usize == i);
+        assert!(heart_trial::ARMS[i] as usize == i);
+        i += 1;
+    }
+};
 // The schedule's buckets are the ones the history is sent in.
 const _: () = assert!(heart_schedule::BUCKET as i64 == crate::gb_buckets::MINUTES * 60);
 // The calm a session waits for is stricter than what vetoes a window.
@@ -781,7 +859,27 @@ impl Hrs3300 {
         self.write(REG_PDRIVER, PDRIVER_PON | pdrive0 | PDRIVER_LOW_BITS)
             .await?;
         self.write(REG_ENABLE, ENABLE_HEN | timing.wait | pdrive1)
-            .await
+            .await?;
+        // What the sensor holds now, for a dev kit to check each arm's
+        // settings by.
+        #[cfg(feature = "debug-input")]
+        {
+            let mut read = [[0u8; 1]; 3];
+            for (register, value) in [REG_ENABLE, REG_PDRIVER, REG_RES]
+                .into_iter()
+                .zip(&mut read)
+            {
+                self.read(register, value).await?;
+            }
+            info!(
+                "heart: arm {=str}: ENABLE {=u8:#04x}, PDRIVER {=u8:#04x}, RES {=u8:#04x}",
+                timing.arm.letter(),
+                read[0][0],
+                read[1][0],
+                read[2][0]
+            );
+        }
+        Ok(())
     }
 
     /// Stops measuring, and stops the oscillator too (PON off), as
@@ -885,7 +983,16 @@ pub async fn heart_task(i2c: Device) {
     // When to measure in the background. Its first session is due at once,
     // so the clock face has a number soon after boot.
     let mut schedule = Schedule::new();
-    let mut conversions = Conversions::new(TIMING.rate.period_us);
+    let mut conversions = Conversions::new(Timing::of(Arm::A).rate.period_us);
+    // How many sessions this boot has had: which of the trial's draws
+    // the next one is (see `drawn`).
+    #[cfg(feature = "field-log")]
+    let mut sessions = 0u32;
+    // The effort whose on-periods the trial is dealing arms to (the
+    // uptime it began at), and how many it has dealt (see
+    // `heart_trial::dealt`).
+    #[cfg(feature = "field-log")]
+    let mut dealt = (0u32, 0u32);
     // Whether the sensor may still be on, its LED lit (12.5–40 mA):
     // switching it off after the last session failed, likeliest after one
     // that lost the sensor mid-session. Left so, it would stay lit until
@@ -1088,6 +1195,21 @@ pub async fn heart_task(i2c: Device) {
         // the schedule doesn't have it yet: here for the line below, as
         // the reading itself is still seconds away.
         take_up_resting(&mut schedule);
+        // How this session is timed, whoever started it: the trial's
+        // draw for it, which it keeps to its end.
+        #[cfg(feature = "field-log")]
+        let trial = {
+            let trial = drawn(sessions, &mut dealt);
+            sessions = sessions.wrapping_add(1);
+            trial
+        };
+        #[cfg(not(feature = "field-log"))]
+        let trial = Trial {
+            arm: forced_arm().unwrap_or(Arm::A),
+            reread: None,
+            bout: false,
+        };
+        let arm = trial.arm;
         // The round of tries (a watched session is in none).
         let round = match due {
             Some(_) => schedule.begin(),
@@ -1103,15 +1225,17 @@ pub async fn heart_task(i2c: Device) {
             // on the line that ends it. The first part is as it has been
             // since 0.10, for what reads older logs, but that those name
             // the round's arm before the drive (`Dim`, `Bright` or
-            // `Asleep`: the brighter LED's experiment, to 0.12.3-rc.3).
+            // `Asleep`: the brighter LED's experiment, to 0.12.3-rc.3),
+            // and that the timing trial's arm follows it now.
             info!(
-                "heart: due ({}); budget {} s, resting {}/{}; round {} drive {}; {=str} start after {=u8} s, {=u16} min since a reading",
+                "heart: due ({}); budget {} s, resting {}/{}; round {} drive {} arm {=str}; {=str} start after {=u8} s, {=u16} min since a reading",
                 why,
                 budget,
                 awake,
                 asleep,
                 round,
                 LEVELS[level].drive,
+                arm.letter(),
                 if start == Start::Calm { "calm" } else { "busy" },
                 waited,
                 (schedule.since_reading(uptime()) / 60).min(u32::from(u16::MAX)) as u16
@@ -1144,16 +1268,28 @@ pub async fn heart_task(i2c: Device) {
         crate::power::count(crate::power::Count::HeartSessions);
         // Asleep, the wrist's movement is turning over, which isn't what
         // the samples are for: none (~50 KB of log a night).
+        //
+        // Nor through a session of another arm of the trial than the
+        // control: the log's ring must hold the days between two
+        // fetches (about three; see CONTRIBUTING's "Field logs"), the
+        // trial adds to it, and what the accelerometer's samples are
+        // for, a motion-aware estimator, would be built at the
+        // control's rate. Each second's movement is logged regardless.
         #[cfg(feature = "field-log")]
-        if !asleep {
+        let accel = !asleep && arm == Arm::A;
+        #[cfg(feature = "field-log")]
+        if accel {
             ACCEL.store(ACCEL_SESSION, Ordering::Relaxed);
         }
         // What the session spends of the budget, at 12.5 mA's rate (see
         // `heart_schedule::budget_seconds`).
         let mut spent = 0;
+        let mut tally = Tally::default();
         let outcome = measure(
             &mut hrs,
-            &TIMING,
+            Timing::of(arm),
+            trial,
+            &mut tally,
             &mut level,
             &mut conversions,
             // Awake, and the schedule's: such a session ends early if it's
@@ -1164,7 +1300,7 @@ pub async fn heart_task(i2c: Device) {
         .await;
         // The accelerometer's next samples still overlap the session.
         #[cfg(feature = "field-log")]
-        if !asleep {
+        if accel {
             ACCEL.store(ACCEL_TAIL, Ordering::Relaxed);
         }
         if matches!(
@@ -1183,8 +1319,19 @@ pub async fn heart_task(i2c: Device) {
         if maybe_lit {
             warn!("heart: couldn't turn the sensor off; retrying every second");
         }
-        // Rounded up: the budget should err on the side of caution.
-        let led_seconds = started.elapsed().as_millis().div_ceil(1000) as u32;
+        // Rounded up: the budget should err on the side of caution. Not
+        // the second reading after its own (see `REREAD`), which is the
+        // trial's doing and no part of the session it's a trial of:
+        // neither its length nor, below, its cost to the budget, so that
+        // a session drawn to read again leaves the schedule what any
+        // other would.
+        let led_seconds = (started.elapsed().as_millis() as u32)
+            .saturating_sub(tally.past_ms())
+            .div_ceil(1000);
+        let spent = spent.saturating_sub(heart_schedule::budget_seconds(
+            LEVELS[level].drive,
+            tally.past_ms(),
+        ));
         // A session that an effort was part of, at its start or its end:
         // its length says how long the sensor was on for it.
         let effort = effort || self::effort();
@@ -1241,6 +1388,7 @@ pub async fn heart_task(i2c: Device) {
             Ok(Ended::Charger(_)) => {
                 info!("heart: on the charger; stopped after {} s", led_seconds)
             }
+            Ok(Ended::Bout) => info!("heart: stopped after {} s for a bout", led_seconds),
             Ok(Ended::TimedOut { calm: false }) => {
                 info!("heart: no reading after {} s", led_seconds)
             }
@@ -1258,6 +1406,47 @@ pub async fn heart_task(i2c: Device) {
             Ok(Ended::NoContact) => info!("heart: not on a wrist (after {} s)", led_seconds),
             Ok(Ended::TooBright) => info!("heart: too much light (after {} s)", led_seconds),
             Err(()) => warn!("heart: lost the sensor mid-session"),
+        }
+        // What the trial's analysis needs of every session, whoever
+        // started it and however it ended: its arm, the kind of session,
+        // when it first read, what the LED was lit for (conversions
+        // only, to the reading; and for reading again), what `ppg` made
+        // of its windows, how much the wrist moved as it began, and how
+        // warm the watch was.
+        #[cfg(feature = "field-log")]
+        {
+            let context = if trial.bout {
+                "bout"
+            } else if effort {
+                "effort"
+            } else if !background {
+                "watched"
+            } else if asleep {
+                "asleep"
+            } else {
+                "awake"
+            };
+            // The second reading is at arm A's timing, whatever the arm.
+            let (lit, again) = (arm.lit_ms(tally.conversions), Arm::A.lit_ms(tally.past));
+            crate::power::led_lit(arm as usize, lit, again);
+            info!(
+                "heart: session {=u32} arm {=str}, {=str}; read at {=u32} ms; lit {=u32} ms, re-read lit {=u32} ms; windows {=u16}, accepted {=u16}, faint {=u16}; movement {=u16} over {=u8} s; die {=i16}/4 C",
+                sessions.wrapping_sub(1),
+                arm.letter(),
+                context,
+                tally.read_ms,
+                lit,
+                again,
+                tally.judged,
+                tally.accepted,
+                tally.faint,
+                tally
+                    .movement
+                    .checked_div(u32::from(tally.checks))
+                    .unwrap_or(0) as u16,
+                tally.checks,
+                DIE.load(Ordering::Relaxed),
+            );
         }
         // At the lowest drive, `spent` is `led_seconds`, short of the
         // moments around the LED's switching on and off.
@@ -1340,6 +1529,11 @@ pub async fn heart_task(i2c: Device) {
             // charger, so the wait below won't take this for an arrival.
             Ok(Ended::Charger(None)) => {
                 crate::heart_reading::set_worn(Some(false));
+                schedule.cut_short(uptime(), spent);
+                continue;
+            }
+            // Nor is one that made way for a bout, which starts at once.
+            Ok(Ended::Bout) => {
                 schedule.cut_short(uptime(), spent);
                 continue;
             }
@@ -1428,6 +1622,255 @@ pub fn resting() -> (u8, u8) {
     )
 }
 
+// ==============================================================================
+// The trial of the LED's timings
+// ==============================================================================
+
+/// The boot's seed for the trial's draws (see [`heart_trial::drawn`]),
+/// in two halves, and whether it's here yet: `main` draws it from the
+/// hardware generator before Bluetooth takes that over, and before it
+/// first yields to this task, which then sleeps a second before its
+/// first session.
+#[cfg(feature = "field-log")]
+static TRIAL_SEED: [core::sync::atomic::AtomicU32; 2] = [
+    core::sync::atomic::AtomicU32::new(0),
+    core::sync::atomic::AtomicU32::new(0),
+];
+#[cfg(feature = "field-log")]
+static TRIAL_SEEDED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Gives the trial its seed, once a boot.
+#[cfg(feature = "field-log")]
+pub fn seed_trial(seed: u64) {
+    TRIAL_SEED[0].store(seed as u32, Ordering::Relaxed);
+    TRIAL_SEED[1].store((seed >> 32) as u32, Ordering::Relaxed);
+    TRIAL_SEEDED.store(true, Ordering::Relaxed);
+}
+
+/// The die's temperature as the UI loop last read it (once a minute; see
+/// `temperature`), in quarter degrees, for the trial's line on each
+/// session: the LED's light and the sensor's oscillator both drift with
+/// it. `i16::MIN` until there's one.
+#[cfg(feature = "field-log")]
+static DIE: core::sync::atomic::AtomicI16 = core::sync::atomic::AtomicI16::new(i16::MIN);
+
+/// Notes the die's temperature, in quarter degrees.
+#[cfg(feature = "field-log")]
+pub fn note_die(quarter_degrees: i32) {
+    let clamped = quarter_degrees.clamp(i32::from(i16::MIN) + 1, i32::from(i16::MAX));
+    DIE.store(clamped as i16, Ordering::Relaxed);
+}
+
+/// The arm a dev kit was told to time every session as, if it was (see
+/// `debug::trial_arm`).
+fn forced_arm() -> Option<Arm> {
+    #[cfg(feature = "debug-input")]
+    return crate::debug::trial_arm();
+    #[cfg(not(feature = "debug-input"))]
+    None
+}
+
+/// Whether a dev kit was told to take every session's first window for
+/// a reading (see `debug::trial_reads`): it then reads again whoever is
+/// watching, as its sessions are mostly looks at the clock face.
+#[cfg(feature = "field-log")]
+fn forced_reading() -> bool {
+    #[cfg(feature = "debug-input")]
+    return crate::debug::trial_reads();
+    #[cfg(not(feature = "debug-input"))]
+    false
+}
+
+/// What the trial has a session do.
+#[derive(Clone, Copy)]
+struct Trial {
+    arm: Arm,
+    /// Whether to read again after its reading (see [`REREAD`]): `None`
+    /// for never (a bout's recording, and any session of the plain
+    /// build), otherwise what was drawn, which an effort's reading
+    /// overrides.
+    #[cfg_attr(not(feature = "field-log"), allow(dead_code))]
+    reread: Option<bool>,
+    /// A bout's session: on for as long as the bout lasts, and no
+    /// longer.
+    bout: bool,
+}
+
+/// What the trial has the boot's `session`th session do, which is
+/// logged: every session has this line, as only the schedule's have a
+/// `due` line to say the arm on. In order: a bout's arm while one is
+/// under way; the arm a dev kit forced; in an effort, the next of the
+/// arms dealt to its on-periods (`dealt`: the effort they're being dealt
+/// to, and how many it has had); otherwise the draw.
+///
+/// Arm A, and a warning, should a session start before the seed is here,
+/// which the boot's order rules out (see [`TRIAL_SEED`]): a session
+/// that isn't part of the trial is better than a draw from a seed of
+/// zero, which every such boot would share.
+#[cfg(feature = "field-log")]
+fn drawn(session: u32, dealt: &mut (u32, u32)) -> Trial {
+    let seeded = TRIAL_SEEDED.load(Ordering::Relaxed);
+    let seed = u64::from(TRIAL_SEED[0].load(Ordering::Relaxed))
+        | u64::from(TRIAL_SEED[1].load(Ordering::Relaxed)) << 32;
+    let live = heart_trial::live();
+    let draw = heart_trial::drawn(seed, session, live);
+    // A buffer for "effort 3/5", the one way of choosing that isn't a
+    // fixed word.
+    let mut place = heapless::String::<16>::new();
+    let (arm, reread, how) = if let Some((_, arm)) = bout() {
+        (arm, None, "bout")
+    } else if let Some(arm) = forced_arm() {
+        (arm, Some(draw.reread), "forced")
+    } else if !seeded {
+        warn!("heart: trial: no seed yet");
+        (Arm::A, Some(false), "undrawn")
+    } else if effort() {
+        let since = activity::effort_since();
+        if dealt.0 != since {
+            *dealt = (since, 0);
+        }
+        let (arm, place_in, of) = heart_trial::dealt(seed, since, dealt.1, live);
+        dealt.1 = dealt.1.wrapping_add(1);
+        // Fits: two numbers of at most three digits.
+        let _ = core::fmt::write(&mut place, format_args!("effort {place_in}/{of}"));
+        (arm, Some(draw.reread), place.as_str())
+    } else {
+        (draw.arm, Some(draw.reread), "drawn")
+    };
+    #[cfg(feature = "debug-input")]
+    let reread = reread.map(|drawn| drawn || crate::debug::trial_reread());
+    info!(
+        "heart: trial: boot {=u16:04x} session {=u32}, arm {=str} ({=str}), re-read {=bool}; live {=str}",
+        heart_trial::boot_tag(seed),
+        session,
+        arm.letter(),
+        how,
+        reread == Some(true),
+        live.name()
+    );
+    Trial {
+        arm,
+        reread,
+        bout: how == "bout",
+    }
+}
+
+/// How long a session reads again for, at arm A's timing, after its
+/// reading (see [`heart_trial::Session::reread`]): three windows of a
+/// pipeline started afresh, at 8, 10 and 12 s, so two that agree by the
+/// usual rules fit, with one to spare.
+///
+/// Nothing in those seconds counts: the second reading is only logged,
+/// the level left alone, and neither the session's length nor the budget
+/// charged for them. They cost the LED 12 s after a third of the
+/// readings, about a tenth more of its time for as long as the trial
+/// runs.
+#[cfg(feature = "field-log")]
+const REREAD: Duration = Duration::from_secs(12);
+
+/// What a session did, for the trial's line on it (see `heart_task`).
+/// Nothing, and no code, in a build that doesn't log it.
+#[derive(Default)]
+struct Tally {
+    /// Conversions up to the session's end or its reading, and those
+    /// of reading again after it.
+    #[cfg(feature = "field-log")]
+    conversions: u32,
+    #[cfg(feature = "field-log")]
+    past: u32,
+    /// How long it spent reading again, in milliseconds.
+    #[cfg(feature = "field-log")]
+    past_ms: u32,
+    /// When it first read, in milliseconds from its start; 0 if never.
+    #[cfg(feature = "field-log")]
+    read_ms: u32,
+    /// Windows `ppg` gave a verdict on, and those of them accepted (and
+    /// not vetoed for movement) or faint.
+    #[cfg(feature = "field-log")]
+    judged: u16,
+    #[cfg(feature = "field-log")]
+    accepted: u16,
+    #[cfg(feature = "field-log")]
+    faint: u16,
+    /// The wrist's movement at each of the first level checks, up to
+    /// [`MOTION_HISTORY`] of them (8 s), summed, and how many.
+    #[cfg(feature = "field-log")]
+    movement: u32,
+    #[cfg(feature = "field-log")]
+    checks: u8,
+}
+
+/// A window's fate, for [`Tally::window`].
+#[cfg_attr(not(feature = "field-log"), allow(dead_code))]
+#[derive(Clone, Copy)]
+enum Window {
+    Judged,
+    Accepted,
+    Faint,
+}
+
+impl Tally {
+    /// How long the session spent reading again, in milliseconds.
+    fn past_ms(&self) -> u32 {
+        #[cfg(feature = "field-log")]
+        return self.past_ms;
+        #[cfg(not(feature = "field-log"))]
+        0
+    }
+
+    /// A conversion, `past` the reading (while reading again) or not.
+    #[cfg_attr(not(feature = "field-log"), allow(unused_variables))]
+    fn conversion(&mut self, past: bool) {
+        #[cfg(feature = "field-log")]
+        if past {
+            self.past += 1;
+        } else {
+            self.conversions += 1;
+        }
+    }
+
+    /// A poll of `length` spent reading again.
+    #[cfg_attr(not(feature = "field-log"), allow(unused_variables))]
+    fn recorded(&mut self, length: Duration) {
+        #[cfg(feature = "field-log")]
+        {
+            self.past_ms = self.past_ms.saturating_add(length.as_millis() as u32);
+        }
+    }
+
+    /// The session's first reading, `after` its start.
+    #[cfg_attr(not(feature = "field-log"), allow(unused_variables))]
+    fn read(&mut self, after: Duration) {
+        #[cfg(feature = "field-log")]
+        if self.read_ms == 0 {
+            self.read_ms = (after.as_millis() as u32).max(1);
+        }
+    }
+
+    #[cfg_attr(not(feature = "field-log"), allow(unused_variables))]
+    fn window(&mut self, window: Window) {
+        #[cfg(feature = "field-log")]
+        {
+            let count = match window {
+                Window::Judged => &mut self.judged,
+                Window::Accepted => &mut self.accepted,
+                Window::Faint => &mut self.faint,
+            };
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// The wrist's movement at a level check.
+    #[cfg_attr(not(feature = "field-log"), allow(unused_variables))]
+    fn moved(&mut self, movement: u16) {
+        #[cfg(feature = "field-log")]
+        if usize::from(self.checks) < MOTION_HISTORY {
+            self.movement += u32::from(movement);
+            self.checks += 1;
+        }
+    }
+}
+
 /// Hands the heart task the resting estimates a restored record held
 /// (0: none), for its schedule to start from (see [`take_up_resting`]).
 /// From `system_off::restore`, once a boot.
@@ -1465,6 +1908,14 @@ fn take_up_resting(schedule: &mut Schedule) {
 /// Accounts the LED's on-time to its drive current, for [`crate::power`]
 /// and the schedule's budget (`spent`, see
 /// [`heart_schedule::budget_seconds`]): on from creation until dropped.
+///
+/// The budget counts the time the sensor is on, whatever the trial's
+/// arm, not the time the LED is lit in it. By lit time an arm lit for
+/// 3/10 of A's would be allowed 10/3 of A's sessions on a day that
+/// spends the budget, and the arms are to be compared by how they read
+/// given the same tries; what each costs is the battery's to say (see
+/// `power`'s `led lit` line). And so the schedule is as it was for arm
+/// A, which a budget in lit time, scaled to A's, would also have kept.
 struct LedMeter<'a> {
     drive: u8,
     /// When the LED went on at `drive`.
@@ -1545,6 +1996,11 @@ enum Ended {
     Charger(Option<u8>),
     /// The ADC clips even at the lowest level: ambient light is getting in.
     TooBright,
+    /// A bout of the trial's began (see [`heart_trial::start_bout`]),
+    /// before this session, which isn't the bout's, had read: it makes
+    /// way, as the bout's recording is only worth having from its first
+    /// seconds.
+    Bout,
 }
 
 /// One measurement session: turn the sensor on, sample until we have a
@@ -1552,19 +2008,27 @@ enum Ended {
 /// as needed. `stop_early`: whether it may end before its time if it's
 /// getting nowhere (see [`heart_schedule::hopeless`]), which an awake
 /// background session may. `spent` is set to what the session cost the
-/// budget.
+/// budget. `trial`: what the trial has it do, beyond `timing`, its arm's;
+/// `tally` is told what the session did.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "field-log"), allow(unused_variables))]
 async fn measure(
     hrs: &mut Hrs3300,
     timing: &'static Timing,
+    trial: Trial,
+    tally: &mut Tally,
     level: &mut usize,
     conversions: &mut Conversions,
     stop_early: bool,
     spent: &mut u32,
 ) -> Result<Ended, ()> {
+    // The second reading is timed as arm A, whatever the session was.
+    #[cfg_attr(not(feature = "field-log"), allow(unused_mut))]
+    let mut timing = timing;
     hrs.on(timing, LEVELS[*level]).await?;
     // Ends the LED's on-time when the session returns, however it returns.
     let mut led = LedMeter::new(LEVELS[*level].drive, spent);
-    conversions.restart();
+    conversions.retime(timing.rate.period_us);
     let mut ppg = Ppg::new(timing.rate);
     let mut consensus = Consensus::new();
     let started = Instant::now();
@@ -1572,13 +2036,29 @@ async fn measure(
     // (seconds) ago it came; saturating.
     let mut measured = None;
     let mut since_read = 0u8;
+    // Reading again (see `REREAD`): whether the session has just read
+    // for the first time, which is when that's decided; since when and
+    // until when it reads again, once it does; whether it has; and what
+    // came of its windows.
+    #[cfg(feature = "field-log")]
+    let mut first_read = false;
+    #[cfg(feature = "field-log")]
+    let mut again: Option<(Instant, Instant)> = None;
+    #[cfg(feature = "field-log")]
+    let (mut reread, mut again_judged, mut again_accepted) = (false, 0u8, 0u8);
     // Windows since the last accepted one; saturating (see `AGREE_WITHIN`).
     let mut unaccepted = 0u8;
     // Whether a second's samples go in the log: not late in a workout's
     // session (see `WORKOUT_TRACE_CHECKS`), unless someone looks at the
     // clock face, which brings them back for as long as they look. (Asked
     // afresh each time rather than kept: this task's state is static RAM.)
-    let traced = || !held_for().is_some_and(|lit| lit >= u32::from(WORKOUT_TRACE_CHECKS));
+    //
+    // The logging build logs them all for now: an effort's on-periods
+    // are part of the trial of the LED's timings, which replays them.
+    let traced = || {
+        cfg!(feature = "field-log")
+            || !held_for().is_some_and(|lit| lit >= u32::from(WORKOUT_TRACE_CHECKS))
+    };
     // Whether the last second's did, to say so when they stop.
     let mut tracing = true;
     // For judging whether the wrist was calm through the session: the level
@@ -1614,7 +2094,79 @@ async fn measure(
             }
             return Ok(Ended::Charger(measured));
         }
-        let ended = if watching() {
+        // A bout has begun, and this isn't its session: make way for it,
+        // unless there's a reading to end on in the usual way.
+        if !trial.bout && measured.is_none() && bout().is_some() {
+            if traced() {
+                trace_samples(&second);
+            }
+            return Ok(Ended::Bout);
+        }
+        // The session's first reading has just come: read again, at arm
+        // A's timing, if that was drawn, or if it's an effort's reading
+        // (each of which is; there are few, and they're the fast ones).
+        // Not while someone's watching the clock face or the phone's
+        // chart, who is owed the next readings as they come.
+        #[cfg(feature = "field-log")]
+        if core::mem::take(&mut first_read)
+            && trial.reread.is_some_and(|drawn| drawn || effort())
+            && (!crate::heart_reading::watching() || forced_reading())
+        {
+            info!("heart: re-reading at A");
+            if timing.arm != Arm::A {
+                // The part-second so far is the arm's, and the sensor
+                // starts over.
+                if traced() {
+                    trace_samples(&second);
+                }
+                second.clear();
+                (peak, sum, count) = (0, 0, 0);
+                timing = Timing::of(Arm::A);
+                hrs.on(timing, LEVELS[*level]).await?;
+                conversions.retime(timing.rate.period_us);
+                ticker = Ticker::every(timing.poll);
+            }
+            // The control only goes on sampling, so its samples through
+            // the second reading are one unbroken recording (which is
+            // what replays as arm B past the first), but its pipeline
+            // starts afresh like the others': the second reading is to
+            // owe nothing to the samples that made the first.
+            ppg = Ppg::new(timing.rate);
+            consensus = Consensus::new();
+            unaccepted = 0;
+            again = Some((now, now + REREAD));
+        }
+        // Reading again: the session is over but for that, whoever
+        // looks meanwhile (a look starts a session of its own after).
+        #[cfg(feature = "field-log")]
+        let recording = again.is_some_and(|(_, until)| now < until);
+        #[cfg(not(feature = "field-log"))]
+        let recording = false;
+        #[cfg(feature = "field-log")]
+        if let Some((since, _)) = again.filter(|_| !recording) {
+            info!(
+                "heart: re-read over after {=u32} ms; windows {=u8}, accepted {=u8}",
+                (now - since).as_millis() as u32,
+                again_judged,
+                again_accepted
+            );
+            if traced() {
+                trace_samples(&second);
+            }
+            // The reading it had: `again` is only ever set after one.
+            return Ok(measured.map_or(Ended::Faded, Ended::Measured));
+        }
+        if recording {
+            tally.recorded(timing.poll);
+        }
+        // A bout's session lasts as long as the bout, whoever else is
+        // watching, so that the next session is drawn again.
+        let kept = if trial.bout {
+            bout().is_some()
+        } else {
+            watching() && bout().is_none()
+        };
+        let ended = if kept || recording {
             None
         } else if let Some(bpm) = measured {
             Some(if since_read < FRESH_CHECKS {
@@ -1648,6 +2200,7 @@ async fn measure(
             peak = peak.max(sample);
             sum += sample;
             count += 1;
+            tally.conversion(recording);
             // Full only if conversions stalled and then caught up, which
             // the replay can live without.
             let _ = second.push(sample as u16);
@@ -1661,6 +2214,7 @@ async fn measure(
         if count >= timing.level_check_samples() {
             let moved = activity::movement();
             movement.write(moved);
+            tally.moved(moved);
             checks = checks.saturating_add(1);
             since_read = since_read.saturating_add(1);
             if moved > CALM {
@@ -1681,13 +2235,14 @@ async fn measure(
             // A workout is awake, so its session's accelerometer samples
             // were wanted (see `heart_task`).
             #[cfg(feature = "field-log")]
-            if activity::workout().is_some() {
+            if activity::workout().is_some() && trial.arm == Arm::A {
                 ACCEL.store(
                     if traced { ACCEL_SESSION } else { ACCEL_IDLE },
                     Ordering::Relaxed,
                 );
             }
-            let mean = sum / count;
+            // In 14-bit counts, as the thresholds below are.
+            let (mean, peak_counts) = (timing.counts(sum / count), timing.counts(peak));
             // A dev kit can be told that its desk is skin (see
             // `debug::skin_forced`): as far as the level goes, the light
             // is then always enough, neither stepping up nor ending the
@@ -1707,7 +2262,7 @@ async fn measure(
                     "heart: level {}, mean {}, peak {}, ambient {}, period {} µs",
                     LEVELS[*level],
                     mean,
-                    peak,
+                    peak_counts,
                     ambient,
                     conversions.period_us()
                 );
@@ -1718,8 +2273,13 @@ async fn measure(
                 trace_level_samples(LEVELS[*level], ambient, conversions.period_us(), &second);
             }
             second.clear();
+            // Reading again: at the level the reading came at.
+            if recording {
+                (peak, sum, count) = (0, 0, 0);
+                continue;
+            }
             let before = *level;
-            if peak >= SATURATED {
+            if peak_counts >= SATURATED {
                 if *level == 0 {
                     return Ok(Ended::TooBright);
                 }
@@ -1763,6 +2323,52 @@ async fn measure(
         let Some(verdict) = verdict else {
             continue;
         };
+        // What a reading does: the session's own is published, and a
+        // second one only logged, which ends the reading again, bar the
+        // control's (see above).
+        macro_rules! reading {
+            ($bpm:expr) => {{
+                #[cfg(feature = "field-log")]
+                if let Some((since, until)) = again.as_mut() {
+                    if !reread {
+                        reread = true;
+                        info!(
+                            "heart: re-read {=u8} BPM after {=u32} ms",
+                            $bpm,
+                            since.elapsed().as_millis() as u32
+                        );
+                    }
+                    if trial.arm != Arm::A {
+                        *until = Instant::now();
+                    }
+                    continue;
+                }
+                if measured.is_none() {
+                    tally.read(started.elapsed());
+                    #[cfg(feature = "field-log")]
+                    {
+                        first_read = true;
+                    }
+                }
+                measured = Some(read($bpm, measured, started, LEVELS[*level], conversions));
+                since_read = 0;
+            }};
+        }
+        if recording {
+            #[cfg(feature = "field-log")]
+            {
+                again_judged = again_judged.saturating_add(1);
+            }
+        } else {
+            tally.window(Window::Judged);
+        }
+        // A dev kit told to: the session's first window is a reading,
+        // whatever it was, to show what a reading sets off.
+        #[cfg(feature = "field-log")]
+        if forced_reading() && measured.is_none() {
+            reading!(60);
+            continue;
+        }
         // Accepted windows only agree with recent ones (see
         // `AGREE_WITHIN`): after a session's length without one, start
         // over. (Counted here, before this window is judged; an accepted
@@ -1788,13 +2394,15 @@ async fn measure(
         let bpm = estimate.bpm_at(conversions.period_us());
         if faint {
             hopeful = true;
+            if !recording {
+                tally.window(Window::Faint);
+            }
             debug!(
                 "heart: window faint: {} BPM (quality {}, calm {})",
                 bpm, estimate.quality, calm
             );
             if let Some(bpm) = consensus.push_faint(bpm, calm, activity::asleep()) {
-                measured = Some(read(bpm, measured, started, LEVELS[*level], conversions));
-                since_read = 0;
+                reading!(bpm);
             }
             continue;
         }
@@ -1831,6 +2439,14 @@ async fn measure(
         }
         hopeful = true;
         unaccepted = 0;
+        if recording {
+            #[cfg(feature = "field-log")]
+            {
+                again_accepted = again_accepted.saturating_add(1);
+            }
+        } else {
+            tally.window(Window::Accepted);
+        }
         debug!(
             "heart: window {} BPM (quality {}, drift {})",
             bpm, estimate.quality, estimate.drift
@@ -1847,8 +2463,7 @@ async fn measure(
             debug!("heart: strong pair");
         }
         if let Some(bpm) = usual.or(strong) {
-            measured = Some(read(bpm, measured, started, LEVELS[*level], conversions));
-            since_read = 0;
+            reading!(bpm);
         }
     }
 }

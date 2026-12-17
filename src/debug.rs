@@ -68,7 +68,14 @@ static UR_CANVAS: AtomicPtr<Canvas> = AtomicPtr::new(core::ptr::null_mut());
 /// finger (of 16) down at (`x`, `y`) and, 20 ms later, moved to the top
 /// byte's canvas y, where it stays until 17 lifts it: the start of a
 /// drag, as 16 twice over the probe can be too slow for (the finger,
-/// still for 0.6 s, is a long press by then)) and the next two the
+/// still for 0.6 s, is a long press by then), 28 the heart rate
+/// sensor timed as arm `x` of the LED's trial from now on (1 to 3 for A,
+/// B and E; 0 for the arm drawn again), and with `y` 1, reading again
+/// after every reading, drawn or not (see [`trial_arm`]), with `y` 3
+/// that and every session's first judged window taken for a reading of
+/// 60 BPM (a desk has no pulse to read, let alone to read again), or
+/// with `y` 2, a bout of the trial's started, as the settings' BOUT
+/// does) and the next two the
 /// canvas x and y. Cleared once taken.
 #[cfg(feature = "debug-input")]
 #[unsafe(no_mangle)]
@@ -141,6 +148,35 @@ static SKIN: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "debug-input")]
 pub fn skin_forced() -> bool {
     SKIN.load(Ordering::Relaxed)
+}
+
+/// What input 28 said of the LED's trial: the arm (1 to 3, or 0 for
+/// none), and whether to read again after every reading (1).
+#[cfg(feature = "debug-input")]
+static TRIAL: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(0)];
+
+/// The arm of the LED's trial every session is to be timed as (input
+/// 28), drawn or not, in any build: so that a dev kit can show each
+/// arm's registers and conversion period without waiting for the draw
+/// (see `heart_trial`).
+#[cfg(feature = "debug-input")]
+pub fn trial_arm() -> Option<crate::heart_trial::Arm> {
+    let arm = usize::from(TRIAL[0].load(Ordering::Relaxed));
+    crate::heart_trial::ARMS.get(arm.wrapping_sub(1)).copied()
+}
+
+/// Whether every session is to read again after its reading (input
+/// 28), rather than the third that are drawn to.
+#[cfg(all(feature = "debug-input", feature = "field-log"))]
+pub fn trial_reread() -> bool {
+    matches!(TRIAL[1].load(Ordering::Relaxed), 1 | 3)
+}
+
+/// Whether a session's first judged window is to be taken for a reading
+/// (input 28), so that a dev kit on a desk can show what follows one.
+#[cfg(all(feature = "debug-input", feature = "field-log"))]
+pub fn trial_reads() -> bool {
+    TRIAL[1].load(Ordering::Relaxed) == 3
 }
 
 /// The movement injected by input 22, or 0.
@@ -333,6 +369,22 @@ pub async fn input_task() {
             23 => {
                 defmt::warn!("debug: skin {}", x == 1);
                 SKIN.store(x == 1, Ordering::Relaxed);
+                continue;
+            }
+            28 => {
+                if y == 2 {
+                    defmt::warn!("debug: trial bout");
+                    crate::heart_trial::start_bout(embassy_time::Instant::now().as_secs() as u32);
+                    crate::heart_reading::wake();
+                    continue;
+                }
+                defmt::warn!(
+                    "debug: trial arm {} (0: drawn), re-read every reading {} (0: drawn)",
+                    x,
+                    y
+                );
+                TRIAL[0].store(x, Ordering::Relaxed);
+                TRIAL[1].store(y, Ordering::Relaxed);
                 continue;
             }
             22 => {

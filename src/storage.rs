@@ -87,6 +87,9 @@ pub mod key {
     /// Whether notifications buzz in Morse code, and how fast; see
     /// [`crate::morse::Setting`].
     pub const MORSE: u8 = 46;
+    /// The arms the trial of the heart rate LED's timings still draws
+    /// from (see [`crate::heart_trial::Live`]); the logging build's.
+    pub const TRIAL: u8 = 47;
     /// Written only by builds with the `flash-stress` feature (see
     /// `flash_stress.rs`); a dev kit that ran one may hold it.
     #[allow(dead_code)] // Used only by those builds.

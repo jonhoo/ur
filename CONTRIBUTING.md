@@ -19,7 +19,8 @@ needs nothing special; LFS stores it.
 - `src/`: the firmware. `main.rs` starts the tasks and runs the UI loop;
   each module's documentation explains its part. The hardware-free ones
   (`ppg`, `sleep`, `stages`, `alarm`, `aranet` and `bthome_sensor`,
-  `glance`, `heart_schedule`, `brightness`, `temperature`, `battery`,
+  `glance`, `heart_schedule` and `heart_trial` (how the LED is timed),
+  `brightness`, `temperature`, `battery`,
   `game` (the hidden puzzle's rules),
   `snapshot`, `nav`, `day`, `route`, `arrival`, `calendar` (`clock`'s dates),
   `time_sync` (which of the phone's times `clock` believes), `decimal`, `gesture`,
@@ -1029,8 +1030,9 @@ Some host-test crates replay decoded logs, to tune against real wrists:
   takes to judge the schedule without another watch alongside:
 
   - **Why and how it started:** `heart: due (WHY); budget B s, resting
-    A/S; round R ARM drive D; calm start after N s, M min since a
-    reading`. `WHY` is the schedule's reason (`Rest`, `Moved`, `Asleep`,
+    A/S; round R drive D arm T; calm start after N s, M min since a
+    reading` (to 0.12.3-rc.3, `round R ARM drive D`, without the `arm`;
+    see below for both). `WHY` is the schedule's reason (`Rest`, `Moved`, `Asleep`,
     `Elevated`, `Retry`, `Overdue`, `Budget`, `First`; or `Calm`, from
     0.11.3-rc.5, for a session that wasn't due but took a calm moment
     because no reading had come for 20 minutes, see `heart_schedule`'s
@@ -1169,6 +1171,118 @@ Some host-test crates replay decoded logs, to tune against real wrists:
   longest gaps. `scripts/ppg_sessions.py` and `host-tests/ppg` replay
   the sessions themselves as before.
 
+  **The LED's timing is on trial** in the logging build, after
+  0.12.3-rc.3 (see `heart_trial`, and docs/power-plan.md's "The trial
+  of the LED's timings"). The LED is lit only while the sensor converts,
+  so each arm lights it for a different share of the time:
+
+  | Arm | Conversion | Wait | Sample period | LED lit | Against A | Sessions |
+  |---|---:|---:|---:|---:|---:|---:|
+  | A (the control, and the plain build's) | 14 bits, 25 ms | 12.5 ms | 37.5 ms | 2/3 | 1 | 40% |
+  | B | 14 bits, 25 ms | 50 ms | 75 ms | 1/3 | 1/2 | 20% |
+  | E | 13 bits, 12.5 ms | 50 ms | 62.5 ms | 1/5 | 3/10 | 40% |
+
+  Every session draws its arm as it starts, independently of every
+  other, from a seed the hardware generator gives at boot: the
+  schedule's sessions awake and asleep, and a look at the clock face.
+  An effort's on-periods are dealt instead, each run of five holding A,
+  A, B, E and E in a random order. After a third of all readings (drawn
+  apart from the arm), and after every reading in an effort, the sensor
+  reads again for up to 12 s at arm A's timing, which is the only
+  reference a watch has for whether an arm read the right pulse; that
+  second reading is only logged. In the log:
+
+  - `heart: trial: boot 3fa9 session N, arm T (HOW), re-read
+    true|false; live A B E`, as every session starts. `boot` names the
+    boot, so that `(boot, N)` is the same session in two fetches of the
+    log that overlap. `HOW` is `drawn`, `effort K/5` (dealt: its place
+    in its run), `bout` (see below), or on a dev kit `forced`; `re-read`
+    is what was drawn for its reading, if it has one; `live` is the arms
+    then drawn from.
+  - `arm T` on each `heart: due` line, as above.
+  - `heart: level …, period P µs` through every session, as ever:
+    ~37,100 for A, ~74,600 for B and ~61,900 for E, each a second's
+    samples (27, 14 and 16 of them). Arm E's counts are half of what
+    the same light reads at A and B; the level's thresholds allow for
+    that, so every arm steps its level at the same light. Only arm A's
+    sessions log the accelerometer's samples (`accel:`), to keep the
+    ring to its days; each second's movement is on its `level` line in
+    every arm. An effort's sessions log their samples to the end for
+    now, not only for their wait's first 120 s.
+  - `heart: re-reading at A`, after the session's `N BPM after` line,
+    when it reads again: the samples that follow are at arm A's timing
+    (after arm A, the same recording going on; after another arm, the
+    sensor started over), judged by a pipeline started afresh. Then
+    `heart: re-read M BPM after T ms` if that made a reading by the
+    usual rules, and always `heart: re-read over after T ms; windows J,
+    accepted K`. It ends at its reading after arms B and E, and runs its
+    12 s after arm A, whose samples through it are what arm B would
+    have had past the first reading. Not while someone watches the
+    clock face or the phone's chart.
+  - `heart: session N arm T, CONTEXT; read at R ms; lit L ms, re-read
+    lit P ms; windows J, accepted A, faint F; movement M over S s; die
+    D/4 C`, as every session ends, whoever started it: `CONTEXT` is
+    `asleep` or `awake` (the schedule's), `watched`, `effort` or `bout`;
+    `read at` is when it first read (0: never); `lit` is the
+    conversions' time alone, to the reading or the end, and `re-read
+    lit` the second reading's; `windows` are those `ppg` judged;
+    `movement` is the mean over the first 8 level checks (or the `S`
+    there were); `die` is the die's temperature, in quarter degrees, at
+    most a minute old (-32768: not read yet).
+  - `power: trial: ur VERSION BUILD; live A B E, shares 8/4/8 of 20;
+    led lit ms A a B b E e, re-reads r`, after each hourly `power:`
+    line: the firmware and the trial's settings, which the boot's own
+    lines roll out of the ring too soon to say, and how long the LED
+    was lit under each arm that hour (sessions count in the hour they
+    end in). The `led a/b/c/d` on the line before it is still the
+    sensor's time by drive, whatever the arm.
+
+  The budget counts a session's seconds whatever its arm, and nothing
+  for a second reading, so every arm gets the same tries, and the
+  schedule treats A as it always has.
+
+  Two settings, on the logging build's own settings screen (LED TRIAL,
+  after NOTIFICATIONS), let the trial be steered from the wrist:
+
+  - **ARMS** drops an arm without a new build: a tap goes from `A B E`
+    to `A E` (B dropped), `A B` (E dropped), `A` (the trial over) and
+    back. A dropped arm's share goes half to A and half to the arm
+    that's left (50/50 without B, 60/40 without E). It's kept across
+    reboots, takes effect from the next session, and is logged:
+    `heart: trial: live A B (was A B E), shares
+    12/8/0 of 20`.
+  - **BOUT** starts a three-minute recording, for a pulse just raised
+    by exertion (an ordinary day has almost no fast ones, and a fast
+    pulse is where a slower arm would misread): the sensor stays on, at
+    one arm, logging its samples, with nothing drawn and no second
+    reading. Bouts take turns at arm A (which replays as arm B too) and
+    arm E. `heart: bout started` (and `heart: bout stopped`, if tapped
+    again before its time), and its sessions say `bout`.
+
+  `scripts/ppg_sessions.py` marks each session `timing=T`, an arm A
+  session that sampled on through a second reading `past` (with
+  `weight=3` if that was the draw's doing), and another arm's second
+  reading `reread`, a segment of its own. The replay analyses each
+  session at its own rate (it goes by the period) and ends with a line
+  per arm: sessions, readings, the sensor's time and the LED's. To see
+  what the other arms would have made of sessions recorded at A, `cargo
+  run --release -- sessions.txt --schemes` thins each out to their
+  samples and prints how many each reads and how far its readings are
+  from A's (see `Scheme` in host-tests/ppg for what that can and can't
+  show). `--schemes --past` keeps to arm A's sessions whose recording
+  doesn't stop at A's reading (those that didn't read, and those that
+  sampled on), and weighs them; `--as B` replays window by window; `--
+  --period 75000` (or `62500`) runs the synthetic pulses at an arm's
+  rate, and `-- --bench` counts what every rate makes of the bench that
+  `cargo test --release` holds them to (see
+  `every_rate_passes_the_bench`). On a dev kit with `debug-input`,
+  `--input trial:3,0` times every session as arm E (1 to 3 for A, B and
+  E; 0 for the draw again), `trial:N,1` also reads again after every
+  reading, `trial:N,3` also takes each session's first window for a
+  reading (a desk has no pulse), and `trial:0,2` starts a bout; such a
+  build logs the sensor's registers as each session starts (`heart: arm
+  E: ENABLE 0xd0, PDRIVER 0x2f, RES 0x56`).
+
   A brighter LED was an experiment from 0.10 to 0.12.3-rc.3, which
   ended without it reading more (see `heart_schedule`'s "The LED's
   drive"): every session now starts at its level's drive, 12.5 mA on a
@@ -1241,7 +1355,13 @@ Some host-test crates replay decoded logs, to tune against real wrists:
   0.11.3-rc.2's worn days took 28 KB an hour (32 to 40 awake, ~14
   asleep), which without those still polls is ~24.5, so the log's 3 MB
   (745 sectors of 4 KiB; it was 512, 2 MB, up to 0.11.2) holds about 5
-  days. Fetch the log at least every fourth day.
+  days. Fetch the log at least every fourth day. (0.12.3-rc.3's worn
+  days took 26.7 KB an hour. The LED's timing trial, below, logs these
+  samples through arm A's sessions only, and fewer of the sensor's a
+  second in the other arms, which by the decoded bytes more than makes
+  up for its second readings and new lines: about 23 KB an hour, 5.4
+  days, or 4.7 with an hour's workout a day. An estimate until a fetch
+  measures it.)
 
 Steps come from the accelerometer's own counter, which a log can't
 replay, but its polls show how the counter behaves: `scripts/step_runs.py

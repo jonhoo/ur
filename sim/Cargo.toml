@@ -36,9 +36,10 @@ themes-all = ["theme-retro", "theme-living_tokyo"]
 
 [lints.rust]
 # The firmware's own features, which the modules included from it check
-# (`compare`'s hooks in `ui_loop`): never on here. And `kani`, which the
+# (`compare`'s hooks in `ui_loop`, `field-log`'s settings page in `ui`):
+# never on here. And `kani`, which the
 # Kani contracts in `alarm` are behind (for `host-tests/alarm`'s proofs).
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("compare"))', 'cfg(kani)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("compare", "field-log"))', 'cfg(kani)'] }
 
 [dependencies]
 aes = "0.8.4"

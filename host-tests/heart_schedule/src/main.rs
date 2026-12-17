@@ -1,5 +1,5 @@
-//! Host tests for the firmware's `heart_schedule` module. `cargo test`
-//! runs them.
+//! Host tests for the firmware's `heart_schedule` module, and for
+//! `heart_trial` beside it (see `trial.rs`). `cargo test` runs them.
 //!
 //! Most drive the schedule the way `heart::heart_task` does, through a
 //! simulated wrist (see [`simulate`]): the accelerometer polls every 2 s,
@@ -9,6 +9,14 @@
 #[path = "../../../src/heart_schedule.rs"]
 #[allow(dead_code)]
 mod heart_schedule;
+
+/// The trial of the LED's timings, whose arm `heart` asks for as each
+/// session starts: tested and proved in [`trial`].
+#[path = "../../../src/heart_trial.rs"]
+#[allow(dead_code)]
+mod heart_trial;
+
+mod trial;
 
 fn main() {
     println!("run `cargo test`");

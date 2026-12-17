@@ -318,6 +318,15 @@ same package installs ur over InfiniTime and updates it afterwards.
 `ur-logging-<version>-dfu.zip` is the same firmware keeping a log in the
 watch's flash, for reporting problems; it costs a little battery, and
 [CONTRIBUTING.md](CONTRIBUTING.md#field-logs) explains fetching the log.
+It also runs the experiments the log is there to settle. For now it
+times the heart rate sensor's LED one of three ways, drawn at random for
+each measurement, to learn which reads as well for less battery, and
+reads a third of its readings a second time to check them. So its
+readings may come less often than the plain build's, or, in a workout,
+less reliably. Its settings have a screen of their own for this, LED
+TRIAL: ARMS takes a timing out of the draw (down to `A`, the plain
+build's, alone), and BOUT records three minutes of a pulse just raised
+by exertion ([CONTRIBUTING.md](CONTRIBUTING.md#field-logs) has both).
 
 Send the zip over Bluetooth with either of these:
 

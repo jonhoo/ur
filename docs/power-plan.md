@@ -322,6 +322,134 @@ firmware instead, switching the sensor on and off around it, isn't an
 option either: the first conversion after switching on reads low,
 which is why `ppg::WARMUP` drops it.)
 
+### The trial of the LED's timings
+
+So which of those to run is a question for a wrist, and after
+0.12.3-rc.3 the logging build asks it. `ppg` takes its sample rate as a
+parameter (`ppg::Rate`: windows, lags and filters for 37.5, 75 and
+62.5 ms), and every session draws one of three timings at random
+(`heart_trial`), whatever kind of session it is; an effort's on-periods
+are dealt in shuffled runs of five instead. The plain build stays on A.
+
+| Arm | Conversion | Wait | Period | LED lit per sample | LED lit per second, against A | Sessions |
+|---|---:|---:|---:|---:|---:|---:|
+| A, the control (and the plain build's) | 14 bits | 12.5 ms | 37.5 ms | 25 ms | 1 | 40% |
+| B | 14 bits | 50 ms | 75 ms | 25 ms | 1/2 | 20% |
+| E | 13 bits | 50 ms | 62.5 ms | 12.5 ms | 3/10 | 40% |
+
+B against A is the sample rate alone; E adds half the light per sample.
+All at 12.5 mA with the steady drive. B has the smaller share because
+arm A's recordings say what B would have read: every other sample of
+one is exactly B's. The session's end line and the hourly `power:
+trial:` line have each arm's lit time, to price the arms by
+(CONTRIBUTING's "Field logs" has the lines, and the settings that drop
+an arm or record a bout). The trial is judged by the arms' difference
+in sessions that read, by how often an arm's reading is far from a
+second one taken at A's timing straight after, and by what the saved
+light would buy in tries.
+
+**A second reading at A's timing follows a third of all readings**, and
+every reading in an effort: up to 12 s more of the sensor, the only
+reference a watch has for whether an arm read the right pulse. It
+costs about a tenth more LED, and is neither shown nor counted.
+
+**The budget counts the sensor's seconds, not the LED's lit ones**, and
+nothing for a second reading. By lit time, arm E would be allowed 10/3
+of A's sessions on a day that spends the budget, and the arms are to be
+compared on the same tries. It also leaves the schedule exactly as it
+was for A.
+
+**E's counts are half of A's**, its conversion being half as long, so
+`heart` doubles them before any threshold sees them (`Timing::counts`):
+the gain steps, "not on a wrist" and saturation all happen at the same
+light under every arm. `ppg` gets the raw counts, as it only looks at
+their ratios.
+
+**The dev kit's sag at each arm's own registers** (the sweep of "The
+LED's on-time", five times round, 2026-12-17):
+
+| Arm | `ENABLE`, `PDRIVER`, `RES` | Sag at 40 mA, mV | Of A's | Sag at 12.5 mA, mV |
+|---|---|---:|---:|---:|
+| A | 0xe0, 0x2f, 0x66 | 17.9 ± 0.2 | 1 | 2.7 ± 0.2 |
+| B | 0xd0, 0x2f, 0x66 | 8.1 ± 0.1 | 0.45 | 1.1 ± 0.2 |
+| E | 0xd0, 0x2f, 0x56 | 4.6 ± 0.2 | 0.26 | 0.4 ± 0.2 |
+
+So E's LED is lit for about the 3/10 of A's that its timing says (0.26
+by the sags' ratio; 0.35 if the −2.4 mV of the line above is allowed
+for), measured rather than inferred. The periods it logged: 37.13,
+74.61 and 61.93 ms.
+
+**A fast pulse needed `ppg` to change.** At 75 ms, 180 BPM is 4.4
+samples a beat, and a sharp pulse's harmonics alias: the
+autocorrelation's peak at one beat falls under the limit while the
+peaks at two and three beats stand, so the estimator, merely told the
+new rate, read half the rate from 165 BPM (from 120 in noise). Now,
+where a beat would be under 8 samples, it asks which of the highest
+peak's sub-multiples the signal has the most power at, and takes that
+one when it has twice the power of every longer beat among them
+(`FOLDING_SAMPLES`, `MISSING_FUNDAMENTAL`). At 37.5 ms no beat is under
+8 samples, so arm A's readings are what they were, bit for bit, on
+every recorded session and synthetic one. Fewer samples also look
+periodic by chance more often, so each slower rate asks more of a
+faint window (0.48 and 0.47 where A asks 0.45).
+
+host-tests/ppg holds the slower rates to a bench, counted (`cargo run
+--release -- --bench`): a simulated pulse every 5 BPM from 45 to 190,
+in three shapes, clean and in noise, 2,160 seeded sessions a rate, and
+10,000 seeded runs of 300 s with no pulse.
+
+| | Sessions read | Readings | Over 10% off: clean | noisy, two peaks | other noisy | Runs with no pulse that read |
+|---|---:|---:|---:|---:|---:|---:|
+| A, 37.5 ms | 2,003 | 18,147 | 0 of 10,629 | 3 of 2,455 | 3 of 5,063 | 33 |
+| B, 75 ms | 1,774 | 14,850 | 0 of 10,518 | 20 of 1,522 | 4 of 2,810 | 24 |
+| E, 62.5 ms | 1,924 | 16,484 | 0 of 10,936 | 16 of 1,801 | 2 of 3,747 | 25 |
+
+No rate has no reading over 10% off, A included (its six are noisy
+fast pulses read at half). B and E are no worse than A on clean pulses
+(none), on noisy pulses of the usual shape or with one peak (Fisher's
+exact test, one-sided: p = 0.21 and 0.71), and on no pulse at all.
+**They are worse on a noisy pulse with two peaks nearly alike** (a
+second peak 0.8 of the first), which they read at twice its rate about
+one time in a hundred where A does one in 800. A stricter factor fixes
+most of that and halves a fast pulse through movement instead (see
+`MISSING_FUNDAMENTAL`), which is the worse mistake; how often a wrist's
+pulse looks like that isn't known, and the second readings are there to
+count it.
+
+What the recorded sessions say beforehand, replayed as each arm would
+have sampled them (host-tests/ppg, `--schemes`; B exactly, by taking
+every other sample; E by taking the sample nearest each 62.5 ms and
+halving it, which has the quantisation of half the light but not its
+noise). 1,786 segments up to 2026-11-16, with a Garmin on the other
+wrist:
+
+| | Read | Of A's 1,003 | Read where A didn't | Mean time to a reading | LED lit a reading | Apart from A, mean | Against the Garmin, mean (over 8 BPM off) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 1,003 (56%) | | | 11.9 s | 18.8 s | | 2.2 BPM (29 of 994) |
+| B | 975 (55%) | 951 | 24 | 11.5 s | 9.5 s | 0.2 BPM | 2.2 (32 of 965) |
+| E | 965 (54%) | 943 | 22 | 11.2 s | 5.7 s | 0.2 BPM | 2.1 (31 of 956) |
+
+That's a floor for B and E: a recording ends where its firmware
+stopped, mostly at A's reading, and all but a few of the sessions an
+arm lost (51 of B's 52, 58 of E's 60) were recordings that ended within
+4 s of A's reading, two windows on. The trial's arm A sessions that
+read again record on for 12 s past their reading, which gives B's
+replay all it would have had.
+
+What the recordings can't say, and the trial is for:
+
+- **A fast pulse on a wrist.** No recorded session reads above
+  106 BPM, and an ordinary day has almost none. The synthetic pulses
+  read right at every arm when clean, but coarsely (to 8.6 BPM off at 180
+  at 75 ms, where A is within 1.1) and less often in noise (5 of 20
+  sessions at a noisy 170 BPM at 75 ms, 10 at 62.5 ms, 14 at A). The
+  logging build's BOUT setting records three minutes after exertion for
+  this.
+- **Half the light.** E's real noise at 12.5 ms of light a sample.
+- **What an arm costs.** The dev kit's battery sags in proportion to
+  the lit share at 40 mA (above); at 12.5 mA only whole charges will
+  tell.
+
 ### The LED budget, overdue and brighter
 
 (Nothing is brighter any more: the brighter *phases* at a session's end

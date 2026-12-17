@@ -305,6 +305,7 @@ use crate::canvas::{Canvas, Sweep, marquee_cycle};
 use crate::clock::DateTime;
 use crate::game::{self, Game};
 use crate::gb::{CallAction, MusicCommand, Outgoing};
+use crate::heart_trial;
 use crate::morse::{self, Initials};
 use crate::motor::{self, Pattern};
 use crate::nav::{self, Place, Side};
@@ -781,6 +782,10 @@ pub struct App {
     /// whether a notification buzzes its code, and at which pace, or
     /// the plain buzz.
     pub morse: morse::Setting,
+    /// The settings' ARMS, as stored (`main` saves it when it changes):
+    /// which arms the logging build's trial of the heart rate LED's
+    /// timings still draws from.
+    pub trial: heart_trial::Live,
     /// Until when the last notification's Morse code plays, its cue
     /// included: a repeat before then would cut it short.
     morse_until: Instant,
@@ -1011,6 +1016,7 @@ impl App {
             notifications: Notifications::default(),
             recent_buzzes: morse::Recent::new(),
             morse: morse::Setting::default(),
+            trial: heart_trial::Live::default(),
             morse_until: Instant::MIN,
             banner: None,
             brief_wake: false,
@@ -1513,6 +1519,11 @@ impl App {
                 add(Screen::Settings(Page::Look));
                 add(Screen::Settings(Page::Grid));
                 add(Screen::Settings(Page::Notifications));
+                // The logging build's own, last so that the others are
+                // where the plain build has them.
+                if Page::TRIAL {
+                    add(Screen::Settings(Page::Trial));
+                }
                 add(Screen::Info);
             }
             Side::Above => {
@@ -4200,11 +4211,19 @@ pub enum Page {
     Grid,
     /// The notifications': MORSE.
     Notifications,
+    /// The logging build's trial of the heart rate LED's timings (see
+    /// [`heart_trial`]): ARMS, BOUT.
+    Trial,
 }
 
 impl Page {
+    /// Whether there's a trial to have settings for: in the logging
+    /// build, which is the one that runs it.
+    const TRIAL: bool = cfg!(feature = "field-log");
+
     fn title(self) -> &'static str {
         match self {
+            Page::Trial => "LED TRIAL",
             Page::Look => "LOOK",
             // Not "BUTTONS", which would only repeat its first row's label.
             Page::Grid => "BUTTON GRID",
@@ -4223,6 +4242,7 @@ impl Page {
             Page::Grid if buttons.bthome() => &GRID,
             Page::Grid => &GRID[..2],
             Page::Notifications => &[Setting::Morse],
+            Page::Trial => &[Setting::Arms, Setting::Bout],
         }
     }
 }
@@ -4238,6 +4258,10 @@ enum Setting {
     Layout,
     BtHomeKey,
     Morse,
+    /// ARMS: which of the trial's arms sessions are still drawn from.
+    Arms,
+    /// BOUT: a three-minute recording, for a pulse just raised.
+    Bout,
 }
 
 /// Which side of the day's schemes the theme shows (the settings' FORCE): as
@@ -4301,6 +4325,17 @@ impl App {
             Setting::Layout => ("GRID", self.grid_layout.name()),
             Setting::BtHomeKey => ("BTHOME KEY", "SHOW"),
             Setting::Morse => ("MORSE", self.morse.name()),
+            Setting::Arms => ("ARMS", self.trial.name()),
+            // What a tap does, as on a button: there's no value to show
+            // but whether one is under way.
+            Setting::Bout => (
+                "BOUT",
+                if heart_trial::bout(Instant::now().as_secs() as u32).is_some() {
+                    "STOP"
+                } else {
+                    "START"
+                },
+            ),
         };
         let kind = match setting {
             // Not a value, but somewhere to go.
@@ -4357,6 +4392,21 @@ impl App {
             Setting::Layout => self.grid_layout = self.grid_layout.next(),
             Setting::BtHomeKey => self.go_to(Screen::HaQr, Sweep::RightToLeft),
             Setting::Morse => self.morse = self.morse.next(),
+            // Each arm dropped in turn, then both, then all back (see
+            // `heart_trial::Live::next`); `ui_loop` saves it, logs it and
+            // tells `heart`, as it wakes or sleeps the screen.
+            Setting::Arms => self.trial = self.trial.next(),
+            Setting::Bout => {
+                let at = now.as_secs() as u32;
+                if heart_trial::bout(at).is_some() {
+                    defmt::info!("heart: bout stopped");
+                    heart_trial::stop_bout();
+                } else {
+                    defmt::info!("heart: bout started");
+                    heart_trial::start_bout(at);
+                    crate::heart_reading::wake();
+                }
+            }
         }
     }
 }

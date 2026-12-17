@@ -44,8 +44,8 @@ use crate::system_off::Reason;
 use crate::touch::Touch;
 use crate::ui::{App, Force, PhoneEvent, Status, ThemeChoice, View};
 use crate::{
-    activity, alarm, aranet, ble, brightness, buttons, clock, debug, dfu, gb, geo, glance, live,
-    morse, power, sleep, storage, temperature, themes, touch, ui,
+    activity, alarm, aranet, ble, brightness, buttons, clock, debug, dfu, gb, geo, glance,
+    heart_trial, live, morse, power, sleep, storage, temperature, themes, touch, ui,
 };
 
 // ==============================================================================
@@ -266,6 +266,7 @@ pub struct Settings {
     buttons: buttons::Setting,
     grid: buttons::Layout,
     morse: morse::Setting,
+    trial: heart_trial::Live,
     alarms: alarm::Settings,
 }
 
@@ -278,6 +279,7 @@ impl Settings {
             buttons: app.buttons,
             grid: app.grid_layout,
             morse: app.morse,
+            trial: app.trial,
             alarms: app.alarms,
         }
     }
@@ -290,6 +292,7 @@ impl Settings {
         app.buttons = self.buttons;
         app.grid_layout = self.grid;
         app.morse = self.morse;
+        app.trial = self.trial;
         app
     }
 }
@@ -348,6 +351,10 @@ impl Stored {
         let grid = buttons::Layout::from_byte(load_u8(storage::key::GRID).await);
         // Nothing stored (a watch updated from before the setting) is on.
         let morse = morse::Setting::from_byte(load_u8(storage::key::MORSE).await);
+        // Nothing stored is every arm. Told to `heart` here, before its
+        // first session: a dropped arm stays dropped across a reboot.
+        let trial = heart_trial::Live::from_byte(load_u8(storage::key::TRIAL).await);
+        heart_trial::set_live(trial);
         if let Some(location) = storage::load(storage::key::LOCATION).await {
             // An old fix, for the sunrise: not one to judge the room
             // sensors by.
@@ -369,6 +376,7 @@ impl Stored {
                 buttons,
                 grid,
                 morse,
+                trial,
                 alarms,
             },
             phone_alarms,
@@ -420,6 +428,22 @@ pub async fn save_changes(before: Settings, app: &mut App) {
     if app.morse != before.morse {
         info!("morse: {=str}", app.morse.name());
         storage::save(storage::key::MORSE, &[app.morse.to_byte()]).await;
+    }
+    if app.trial != before.trial {
+        // What the arms' shares are from here on, for whoever reads the
+        // log: the next session is the first drawn so.
+        let shares = app.trial.shares();
+        info!(
+            "heart: trial: live {=str} (was {=str}), shares {=u32}/{=u32}/{=u32} of {=u32}",
+            app.trial.name(),
+            before.trial.name(),
+            shares[0],
+            shares[1],
+            shares[2],
+            heart_trial::PARTS
+        );
+        heart_trial::set_live(app.trial);
+        storage::save(storage::key::TRIAL, &[app.trial.to_byte()]).await;
     }
     // Edited, switched, or (a one-off alarm) rung and switched off.
     if app.alarms != before.alarms {

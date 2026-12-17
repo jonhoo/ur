@@ -163,8 +163,6 @@ impl Rate {
     /// other sample of [`Rate::HZ_27`], to the microsecond. 180 BPM is
     /// 4.4 samples, few enough that a sharp pulse's harmonics fold back
     /// (see [`FOLDING_SAMPLES`]).
-    // TODO: unused until `heart` has a timing at this rate.
-    #[allow(dead_code)]
     pub const HZ_13: Self = Self::new(
         75_000,
         0.48,
@@ -174,8 +172,6 @@ impl Rate {
 
     /// 13-bit conversions (12.5 ms) 50 ms apart, 62.5 ms a sample
     /// (16 Hz): 180 BPM is 5.3 samples.
-    // TODO: unused until `heart` has a timing at this rate.
-    #[allow(dead_code)]
     pub const HZ_16: Self = Self::new(
         62_500,
         0.47,
@@ -1011,6 +1007,21 @@ impl Conversions {
             period_us: self.period_us,
             ..Self::new(self.nominal_us as u32)
         };
+    }
+
+    /// [`Conversions::restart`], for a sensor now set to convert every
+    /// `nominal_us`. What was measured carries over in proportion, as a
+    /// first guess for the new setting to be measured from: a sensor
+    /// that runs fast at one runs fast at the others, though not by
+    /// quite as much (a dev kit's ran 37.13 ms for 37.5, 74.61 for 75
+    /// and 61.93 for 62.5: 1.0%, 0.5% and 0.9% short).
+    pub fn retime(&mut self, nominal_us: u32) {
+        let nominal = nominal_us as f32;
+        if nominal != self.nominal_us {
+            self.period_us *= nominal / self.nominal_us;
+            self.nominal_us = nominal;
+        }
+        self.restart();
     }
 
     /// The time between conversions, as measured (or nominal if not yet

@@ -97,6 +97,24 @@ static ON_TIME: [OnTime; METERS] = [const { OnTime::new() }; METERS];
 // the first time its state turned on, perhaps days after boot.
 const _: () = assert!(Meter::Scanning as usize + 1 == METERS);
 
+/// What the heart rate LED was lit for under each arm of its timing
+/// trial since the last report, in milliseconds, in the order of
+/// [`crate::heart_trial::ARMS`], and last for reading again after a
+/// reading (at arm A's timing, whatever the session's arm): conversions
+/// only, as `heart` counts them (see `heart_trial::Arm::lit_ms`), where
+/// the `HeartLed` meters count the whole time the sensor was on.
+#[cfg(feature = "field-log")]
+static LED_LIT: [AtomicU32; crate::heart_trial::ARMS.len() + 1] =
+    [const { AtomicU32::new(0) }; crate::heart_trial::ARMS.len() + 1];
+
+/// A session of the trial's `arm`th arm lit the LED for `ms`, and for
+/// `again` more reading again.
+#[cfg(feature = "field-log")]
+pub fn led_lit(arm: usize, ms: u32, again: u32) {
+    LED_LIT[arm].fetch_add(ms, Ordering::Relaxed);
+    LED_LIT[crate::heart_trial::ARMS.len()].fetch_add(again, Ordering::Relaxed);
+}
+
 /// `meter`'s state turned on. Match each with an [`off`]: overlapping ones
 /// (two clients connected) count once each.
 pub fn on(meter: Meter) {
@@ -175,6 +193,37 @@ pub fn report(period: embassy_time::Duration) {
         take(&EVENTS[Count::Scans as usize]),
         stack_peak(),
     );
+    // What the LED was lit for under each arm of the timing trial, which
+    // is what a fit of the battery's slope prices an arm by. A line of
+    // its own, so that the one above stays as every script and older log
+    // has it; a session's time is in the hour it ended in. An arm added
+    // to the trial is added here, by its letter.
+    //
+    // With the build's version and the trial's settings: the boot's
+    // lines roll out of the log's ring within days, and what reads a
+    // fetched log must know which firmware, drawing from which arms in
+    // what shares, made every hour of it.
+    #[cfg(feature = "field-log")]
+    {
+        const _: () = assert!(crate::heart_trial::ARMS.len() == 3);
+        let lit = [0, 1, 2, 3].map(|arm| take(&LED_LIT[arm]));
+        let live = crate::heart_trial::live();
+        let shares = live.shares();
+        info!(
+            "power: trial: ur {=str} {=str}; live {=str}, shares {=u32}/{=u32}/{=u32} of {=u32}; led lit ms A {=u32} B {=u32} E {=u32}, re-reads {=u32}",
+            env!("UR_RELEASE"),
+            env!("UR_BUILD"),
+            live.name(),
+            shares[0],
+            shares[1],
+            shares[2],
+            crate::heart_trial::PARTS,
+            lit[0],
+            lit[1],
+            lit[2],
+            lit[3]
+        );
+    }
 }
 
 // ==============================================================================

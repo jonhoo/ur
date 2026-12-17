@@ -6,7 +6,8 @@
 //! `scripts/ppg_sessions.py`), `--strict` as before calm pairs. With
 //! `--as B` (or `E`, `ESmooth`), as another timing of the sensor
 //! would have sampled them, and with `--schemes`, a table of what each
-//! timing makes of them (see `Scheme`). `cargo run --release -- --period
+//! timing makes of them (see `Scheme`; `--past` for only the sessions
+//! recorded past their reading). `cargo run --release -- --period
 //! 75000` prints the report for a sensor converting that far apart, and
 //! `--runs 2000` its last part over more runs; `-- --bench` counts what
 //! every rate makes of the bench gate's pulses.
@@ -710,7 +711,11 @@ const CALM: u16 = 150;
 /// `background` if the schedule started the session (older extracts never
 /// say, so replay as watched), the LED's `drive=N` (0 if not said), and
 /// `timing=A`, `B` or `E` for the arm of the LED's timing trial it was
-/// recorded at (see `heart_trial`),
+/// recorded at (see `heart_trial`), with `past` if it sampled on past
+/// its reading, to read again, and `weight=N` for what such a session
+/// counts for (see [`schemes`]); a line marked `reread` is a second
+/// reading's own recording, after a session of another arm, and no
+/// session: it's left out,
 /// `brighter` if the segment carries on the one before it with a brighter
 /// LED (which sessions did up to 0.11.3-rc.2, and no longer do: the replay
 /// leaves those out), `cont` if it carries on after a level change, and `arm=dim` or `arm=bright` for an awake background
@@ -740,6 +745,15 @@ struct Recorded {
     /// The arm of the timing trial it was recorded at (`timing=B`), in a
     /// logging build after 0.12.3-rc.3 (see `heart_trial`).
     timing: Option<Scheme>,
+    /// Whether it sampled on past its reading (`past`), to read again:
+    /// an arm A session that arm B's replay has all the samples for.
+    past: bool,
+    /// What it counts for among the sessions recorded so (`weight=N`, 1
+    /// if not said): a session that read was only recorded past its
+    /// reading if the trial drew that, one time in three, so each stands
+    /// for three; one that didn't read is all there, and stands for
+    /// itself.
+    weight: u32,
     /// The rate its samples came at: the one whose nominal period is
     /// nearest the recorded one.
     rate: &'static Rate,
@@ -775,6 +789,11 @@ fn rate_at(period_us: f32) -> &'static Rate {
 fn parse_sessions(text: &str) -> Vec<Recorded> {
     let number = |v: &str| -> f32 { v.parse().expect("a number") };
     text.lines()
+        // A second reading's recording is no session (see `Recorded`).
+        .filter(|line| {
+            let flags = line.rsplit(" | ").next().unwrap_or("");
+            !flags.split_whitespace().any(|f| f == "reread")
+        })
         .map(|line| {
             let (signal, rest) = line.split_once(" | ").unwrap_or((line, ""));
             let (movement, sleep) = rest.split_once(" | ").unwrap_or((rest, ""));
@@ -818,6 +837,11 @@ fn parse_sessions(text: &str) -> Vec<Recorded> {
                     .split_whitespace()
                     .find_map(|f| f.strip_prefix("timing="))
                     .map(|arm| Scheme::named(arm).expect("an arm of the timing trial")),
+                past: sleep.split_whitespace().any(|f| f == "past"),
+                weight: sleep
+                    .split_whitespace()
+                    .find_map(|f| f.strip_prefix("weight="))
+                    .map_or(1, |n| n.parse().expect("a weight")),
             }
         })
         .collect()
@@ -1101,7 +1125,17 @@ fn judged(session: &Recorded, strict: bool) -> (Option<(u8, f32)>, f32) {
 /// readings is a lower bound, and `cut` says how loose: the sessions it
 /// didn't read whose recording ended within 4 s of the control's reading
 /// (two more windows).
-fn schemes(path: &str, strict: bool) {
+///
+/// `past`: only the sessions that don't end so. Those are the trial's
+/// arm A sessions that the firmware didn't read (all there, to their
+/// limit), and those it read and then sampled on past the reading, to
+/// read again (see `heart_trial::Session::reread`). What arm B makes of
+/// those is what it would have made on the wrist, and a last line
+/// weighs them: each session by its `weight`, the inverse of the odds
+/// that it was recorded so, which makes the two kinds add up to all of
+/// arm A's sessions; a scheme with no reading by the recording's end
+/// didn't read.
+fn schemes(path: &str, strict: bool, past: bool) {
     let text = std::fs::read_to_string(path).expect("readable sessions file");
     let mut skipping = false;
     let sessions: Vec<Recorded> = parse_sessions(&text)
@@ -1109,7 +1143,10 @@ fn schemes(path: &str, strict: bool) {
         .filter(|session| {
             // As `replay` leaves out.
             skipping = session.brighter || (session.cont && skipping);
-            !skipping && session.rate.period_us == Rate::HZ_27.period_us
+            let unread = session.outcome.parse::<u8>().is_err();
+            !skipping
+                && session.rate.period_us == Rate::HZ_27.period_us
+                && (!past || session.timing == Some(Scheme::A) && (session.past || unread))
         })
         .collect();
     let control: Vec<_> = sessions.iter().map(|s| judged(s, strict)).collect();
@@ -1122,7 +1159,9 @@ fn schemes(path: &str, strict: bool) {
          vs control: MAE  >5 off | vs reference: n  MAE  >8 off"
     );
     let mut rows = Vec::new();
+    let mut weighed = Vec::new();
     for scheme in Scheme::ALL {
+        let mut heavy = 0u32;
         let (mut read, mut both, mut gained, mut lost, mut cut) = (0, 0, 0, 0, 0);
         let (mut at_sum, mut on) = (0.0f32, 0.0f32);
         let (mut apart, mut far) = (0.0f32, 0);
@@ -1134,6 +1173,9 @@ fn schemes(path: &str, strict: bool) {
             let recorded = session.samples.len() as f32 * session.period / 1e6;
             let (reading, lit) = judged(&scheme.of(session), strict);
             on += lit;
+            if reading.is_some() {
+                heavy += session.weight;
+            }
             if let Some((theirs, _)) = control {
                 let band = &mut bands[BANDS.iter().rposition(|&b| *theirs >= b).unwrap_or(0)];
                 band.0 += 1;
@@ -1170,6 +1212,7 @@ fn schemes(path: &str, strict: bool) {
                 (None, None) => {}
             }
         }
+        weighed.push(format!("{scheme:?} {heavy}"));
         let lit = on * scheme.lit();
         println!(
             "{:8} {read:4} {:3.0}% {both:5} {gained:6} {lost:4} ({cut:3}) | {:4.1} | {on:6.0} {lit:6.0} {:6.1} | \
@@ -1206,6 +1249,13 @@ fn schemes(path: &str, strict: bool) {
     );
     for row in rows {
         println!("{row}");
+    }
+    if past {
+        println!(
+            "weighed by the odds of being recorded so, of {}: read {}",
+            sessions.iter().map(|s| s.weight).sum::<u32>(),
+            weighed.join(", ")
+        );
     }
 }
 
@@ -1446,8 +1496,8 @@ fn replay(path: &str, strict: bool, scheme: Option<Scheme>) {
         arms[1].print("bright");
     }
     if timed.iter().any(|arm| arm.0 > 0) {
-        // Sessions as each block's draw timed them (see `heart_trial`):
-        // not the same moments, so only many blocks compare.
+        // Sessions as the trial's draw timed each (see `heart_trial`):
+        // not the same moments, so only many sessions compare.
         println!("LED timing trial, by arm:");
         for (scheme, (sessions, read, recorded, on)) in Scheme::ALL.into_iter().zip(timed) {
             if sessions > 0 {
@@ -1476,7 +1526,7 @@ fn main() {
     if let Some(path) = args.first().filter(|a| !a.starts_with("--")) {
         let strict = args.iter().any(|a| a == "--strict");
         if args.iter().any(|a| a == "--schemes") {
-            return schemes(path, strict);
+            return schemes(path, strict, args.iter().any(|a| a == "--past"));
         }
         let scheme =
             option("--as").map(|name| Scheme::named(name).expect("a scheme: A, B, E or ESmooth"));
@@ -2152,6 +2202,19 @@ mod tests {
         let line = line.replace("arm=bright", "arm=bright round=12 steps=34");
         let session = &parse_sessions(&line)[0];
         assert_eq!((session.round, session.steps), (Some(12), 34));
+        // The timing trial's: the arm, the rate its period is nearest,
+        // and whether it recorded on past its reading.
+        assert_eq!((session.timing, session.past), (None, false));
+        let session = &parse_sessions("1 0 61700.0 62 1250 1255 | 30 | drive=0 timing=E")[0];
+        assert_eq!((session.timing, session.past), (Some(Scheme::E), false));
+        assert_eq!(session.rate.period_us, 62_500);
+        let session = &parse_sessions("1 0 37000.0 62 2500 2510 | 30 | timing=A past weight=3")[0];
+        assert_eq!((session.timing, session.past), (Some(Scheme::A), true));
+        assert_eq!(session.weight, 3);
+        // A second reading's own recording is no session.
+        let text = "1 0 61700.0 62 1250 1255 | 30 | timing=E\n9 0 37000.0 61 2500 2510 | 30 | timing=E reread";
+        assert_eq!(parse_sessions(text).len(), 1);
+        assert_eq!(session.rate.period_us, 37_500);
     }
 
     /// Background sessions at a desk (2026-11-09, the Garmin at 84 and

@@ -96,6 +96,12 @@ mod glance;
 #[path = "../../src/heart_reading.rs"]
 #[allow(dead_code)]
 mod heart_reading;
+// The logging build's trial of the heart rate LED's timings: here for
+// its setting, which the UI keeps in every build, though only that
+// build shows it.
+#[allow(dead_code)]
+#[path = "../../src/heart_trial.rs"]
+mod heart_trial;
 #[path = "../../src/live.rs"]
 mod live;
 #[path = "../../src/minute_ring.rs"]

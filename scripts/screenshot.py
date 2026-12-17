@@ -66,7 +66,14 @@ wrist's heart rate session on a dev kit lying still on a desk (above 150
 is busy, above 1500 too vigorous to measure through). `skin:1,0` makes
 the heart rate sensor take whatever it's on as skin from then on, so a
 dev kit's sessions run their whole length rather than ending at once as
-"not on a wrist" (`skin:0,0` to stop).
+"not on a wrist" (`skin:0,0` to stop). `trial:N,0` times its sessions
+as arm N of the LED's timing trial from then on (1 to 3 for A, B and E;
+0 for the arm the trial draws); `trial:N,1` also reads again, at arm
+A's timing, after every reading rather than a third of them;
+`trial:N,3` also takes every session's first window for a reading of 60
+BPM, since a desk has no pulse to read, let alone to read again; and
+`trial:0,2` starts a bout, as the settings' BOUT does (see
+`src/heart_trial.rs`).
 `charger:1,0` makes the watch take the charger's lines as charging from
 then on, `charger:2,0` as charged (power, not charging: the charger's
 "done"), `charger:3,0` as unplugged, and `charger:0,0` as measured
@@ -125,6 +132,7 @@ KINDS = {
     "charger": 25,
     "hardfault": 26,
     "drag": 27,
+    "trial": 28,
 }
 
 

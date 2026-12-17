@@ -22,6 +22,23 @@ sessions no longer do it): the same session, its flags carried over. A segment a
 their arm, `arm=dim` or `arm=bright`, and
 background sessions after 0.10.0-rc.3 their round of tries, `round=N`
 (numbered from boot, wrapping at 65536), whose sessions shared an arm.
+A session in the trial of the LED's timings (a logging build after
+0.12.3-rc.3; see `heart_trial`) says its arm, `timing=A`, `timing=B` or
+`timing=E`, from the `heart: trial:` line that every session starts
+with, and how it came by it if it wasn't drawn (`how=effort`,
+`how=bout`, `how=forced`). After some readings the sensor reads again,
+at arm A's timing, for up to 12 s (`heart: re-reading at A` to `heart:
+re-read over`). An arm A session only samples on for that, so its
+segment runs through it and is marked `past`: host-tests/ppg can replay
+it as arm B would have sampled it, past where arm A read (`--schemes
+--past`), with `weight=3` if the second reading was the draw's, which
+it is one time in three, so that such sessions can stand for all that
+read. After another arm's session the second reading is a segment of
+its own, marked `reread`, with what it read as its outcome; it's no
+session, and the replay leaves it out. A segment's period says
+how far apart its samples are, as ever, and the replay goes by that:
+75 ms for arm B and 62.5 ms for arm E, whose counts are also half of
+what the same light reads at the others.
 A segment the accelerometer counted steps through says how many,
 `steps=N` (from its polls' `activity: … N new steps` lines, at `debug`):
 the replay takes no strong pair (see `ppg::Consensus::push_strong`) from
@@ -115,8 +132,18 @@ carried, carried_flag = None, None
 # The arm, round and length of the session in progress, from its `due`
 # line.
 arm, round_, length = None, None, None
+# The timing trial's line for the session in progress: its arm, how it
+# came by it, and whether a second reading was drawn.
+timing, how, again = None, None, False
+# Whether the trial's session is over (its second reading, or its last
+# line): the part-second of samples logged after that belongs to no
+# segment, and mustn't open one for the next session to carry on.
+over = False
 # Whether a session that read is recording on (see above).
 recording = False
+# Whether the samples being recorded are a second reading's, after a
+# session of another arm than A.
+reread = False
 # Where the session in progress's segments start in `segments`, and how many
 # sessions the charger stopped (see above).
 session_first, charged = 0, 0
@@ -130,7 +157,13 @@ for n, base, up, line in log:
         if current:
             segments.append(current)
         boot, current, carried, recording, due_at = n, None, None, False, float("-inf")
+        reread = False
         period, asleep, drive, arm, round_, length = 37500.0, False, 0, None, None, None
+        timing, how, again = None, None, False
+        over = False
+    if m := re.search(r"heart: trial: boot \w+ session \d+, arm ([A-Z]) \((\w+)[^)]*\), re-read (true|false)", line):
+        timing, how, again = m[1], m[2], m[3] == "true"
+        over = False
     if "heart: due (" in line:
         due_at = up
         m = re.search(r"; (?:round (\d+) )?(?:(Asleep|Dim|Bright) )?drive \d(?: (Usual|Longer))?", line)
@@ -146,8 +179,36 @@ for n, base, up, line in log:
     # next heart line that isn't samples.
     if "heart: recording on" in line:
         recording = True
-    elif "heart: recorded to" in line:
-        recording = False
+    elif "heart: re-reading at A" in line:
+        recording = True
+        if current and timing == "A":
+            # The same samples, going on.
+            current["past"] = True
+            current["weight"] = 3 if again else 1
+        else:
+            # The sensor starts over at arm A's timing: a segment of its
+            # own, which isn't a session's.
+            if current:
+                segments.append(current)
+            current, reread = None, True
+    elif m := re.search(r"heart: re-read (\d+) BPM after", line):
+        if current and current["reread"]:
+            current["outcome"] = m[1]
+    elif "heart: recorded to" in line or "heart: re-read over" in line:
+        recording, reread = False, False
+        over = "heart: re-read over" in line
+        if current:
+            segments.append(current)
+        current = None
+    if re.search(r"INFO  heart: session \d+ arm ", line):
+        if current and (current.get("read") or recording):
+            segments.append(current)
+            current = None
+        recording, reread, over = False, False, True
+    if "INFO  heart: session " in line and recording:
+        # The session's last line: whatever cut a second reading short
+        # (the charger, the sensor lost), it's over.
+        recording, reread = False, False
         if current:
             segments.append(current)
         current = None
@@ -157,6 +218,8 @@ for n, base, up, line in log:
         current = None
     if m := re.search(r"heart: level .*drive: (\d).* period ([\d.]+)", line):
         drive, period = int(m[1]), float(m[2])
+    elif over and "heart: samples [" in line:
+        pass
     elif m := re.search(r"heart: samples \[([\d, ]*)\]", line):
         if current is None:
             if not carried:
@@ -166,11 +229,16 @@ for n, base, up, line in log:
                        "drive": drive, "brighter": False, "cont": False,
                        "arm": arm if up - due_at < 3 else None,
                        "round": round_ if up - due_at < 3 else None,
-                       "length": length if up - due_at < 3 else None, "steps": 0}
+                       "length": length if up - due_at < 3 else None, "steps": 0,
+                       "timing": timing, "how": how, "past": False, "weight": 1,
+                       "reread": reread}
+            if reread:
+                current["outcome"] = "none"
             if carried:
                 current.update(asleep=carried["asleep"], background=carried["background"],
                                arm=carried["arm"], round=carried["round"],
-                               length=carried["length"])
+                               length=carried["length"], timing=carried["timing"],
+                               how=carried["how"])
                 current[carried_flag] = True
                 carried = None
         current["samples"] += [int(v) for v in m[1].split(", ") if v]
@@ -223,6 +291,15 @@ with open(sys.argv[3], "w") as out:
             flags.append(f"length={s['length']}")
         if s["steps"]:
             flags.append(f"steps={s['steps']}")
+        if s["timing"]:
+            flags.append(f"timing={s['timing']}")
+        if s["how"] and s["how"] != "drawn":
+            flags.append(f"how={s['how']}")
+        if s["past"]:
+            flags.append("past")
+            flags.append(f"weight={s['weight']}")
+        if s["reread"]:
+            flags.append("reread")
         out.write(f"{s['t']:.0f} {garmin(mid)} {s['period']:.1f} {s['outcome']} "
                   + " ".join(map(str, s["samples"])) + " | " + " ".join(s["movement"])
                   + " | " + " ".join(flags) + "\n")

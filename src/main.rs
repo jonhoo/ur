@@ -109,6 +109,9 @@ mod glance;
 mod heart;
 mod heart_reading;
 mod heart_schedule;
+// The plain build measures with one arm, so the rest is unused there.
+#[cfg_attr(not(feature = "field-log"), allow(dead_code))]
+mod heart_trial;
 mod i2c;
 mod link;
 mod live;
@@ -297,7 +300,11 @@ impl Board for Hardware {
     fn die_temperature(&mut self) -> i32 {
         // From thread mode, as MPSL requires: the same priority as its
         // `mpsl_task`. This blocks for ~50 µs.
-        self.mpsl.get_temperature().raw()
+        let die = self.mpsl.get_temperature().raw();
+        // For the LED trial's line on each heart rate session.
+        #[cfg(feature = "field-log")]
+        heart::note_die(die);
+        die
     }
 
     fn sample_battery<'a>(&'a mut self, sample: &'a mut [i16; 1]) -> impl Future<Output = ()> + 'a {
@@ -604,8 +611,21 @@ async fn main(spawner: Spawner) {
     address[..4].copy_from_slice(&lo.to_le_bytes());
     address[4..].copy_from_slice(&hi.to_le_bytes()[..2]);
     address[5] |= 0xC0;
+    // The seed for the trial of the heart rate LED's timings, a boot's
+    // worth of draws (see `heart_trial::drawn`): from the RNG before the
+    // controller takes it over, and the first thing here to wait for
+    // anything since the heart task was spawned, so that the seed is
+    // there before that task has run at all, let alone started a session.
+    #[cfg(feature = "field-log")]
+    {
+        let mut seed = [0u8; 8];
+        rng.set_bias_correction(true);
+        rng.fill_bytes(&mut seed).await;
+        rng.set_bias_correction(false);
+        heart::seed_trial(u64::from_le_bytes(seed));
+    }
     // The button grid's key for Home Assistant, made from the RNG on first
-    // boot: before the controller takes the RNG over.
+    // boot: likewise before the controller has it.
     bthome::init(rng, address).await;
 
     // The controller's memory needs depend on its configuration; `build`
