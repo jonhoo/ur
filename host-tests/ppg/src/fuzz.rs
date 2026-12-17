@@ -16,11 +16,8 @@
 
 use super::ppg::{Consensus, Conversions, Estimate, Ppg, Rate, Rejection};
 
-/// The sample rate the light comes at.
-const RATE: &Rate = &Rate::HZ_27;
-const NOMINAL_PERIOD_US: u32 = RATE.period_us;
-const WINDOW: usize = RATE.window;
-const ESTIMATE_EVERY: usize = RATE.estimate_every;
+/// The sample rates the light may come at: an input picks one.
+const SAMPLE_RATES: [&Rate; 3] = [&Rate::HZ_27, &Rate::HZ_13, &Rate::HZ_16];
 
 /// The rates the module reports between.
 const RATES: core::ops::RangeInclusive<f32> = 40.0..=200.0;
@@ -28,8 +25,8 @@ const RATES: core::ops::RangeInclusive<f32> = 40.0..=200.0;
 /// What an estimate must be, of a window that wasn't rejected outright:
 /// at a reported rate, as periodic as `qualities`, and from a light level
 /// that moved by a finite, non-negative fraction.
-fn check(estimate: &Estimate, qualities: core::ops::Range<f32>) {
-    let bpm = estimate.bpm_at(NOMINAL_PERIOD_US as f32);
+fn check(estimate: &Estimate, qualities: core::ops::Range<f32>, rate: &Rate) {
+    let bpm = estimate.bpm_at(rate.period_us as f32);
     assert!(RATES.contains(&bpm), "{bpm} BPM from {estimate:?}");
     assert!(estimate.period > 0.0, "{estimate:?}");
     // A correlation is at most 1.
@@ -44,11 +41,12 @@ fn check(estimate: &Estimate, qualities: core::ops::Range<f32>) {
 }
 
 /// Any light, through [`Ppg`] and [`Consensus`] as `heart` uses them:
-/// nothing panics; a verdict comes every [`ESTIMATE_EVERY`] samples once
-/// the first [`WINDOW`] are in (and the sensor's warm-up and the filters'
+/// nothing panics; a verdict comes every [`Rate::estimate_every`] samples
+/// once the first [`Rate::window`] are in (and the sensor's warm-up and the filters'
 /// settling, under a second, before them); accepted and faint windows are
 /// at reported rates, of the qualities their docs give (accepted at 0.55
-/// or more, faint at 0.45 to 0.6), drifting ones slow; and any reading
+/// or more, faint from the rate's least, 0.45 or just over, to 0.6),
+/// drifting ones slow; and any reading
 /// is a rate the watch reports.
 ///
 /// The light is a pulse (any rate, size and shape, on any level), with
@@ -60,7 +58,11 @@ fn any_light_reads_as_a_heart_rate_or_not() {
         .with_type::<(u32, u16, u8, u8, Vec<(i16, u8)>, u8, bool)>()
         .for_each(|&(level, size, period, times, ref noise, calm_bits, any)| {
             let level = if any { level } else { level % (1 << 20) };
-            // A beat every 6 to 45 samples: 36 to 267 BPM.
+            let rate = SAMPLE_RATES[usize::from(times) % SAMPLE_RATES.len()];
+            let (window, every) = (rate.window, rate.estimate_every);
+            let nominal = rate.period_us as f32;
+            // A beat every 6 to 45 samples: 36 to 267 BPM at the first
+            // rate, 13 to 100 at the slowest.
             let period = 6.0 + f32::from(period % 40);
             let samples = 300 + usize::from(times) * 8;
             let raw = |i: usize| -> u32 {
@@ -84,7 +86,7 @@ fn any_light_reads_as_a_heart_rate_or_not() {
                 x.max(0.0) as u32
             };
 
-            let mut ppg = Ppg::new(RATE);
+            let mut ppg = Ppg::new(rate);
             let mut consensus = Consensus::new();
             let mut last_verdict: Option<usize> = None;
             for i in 0..samples {
@@ -93,29 +95,25 @@ fn any_light_reads_as_a_heart_rate_or_not() {
                 };
                 let n = i + 1;
                 // The first once the window is full (after warming up and
-                // settling, under a second), then every `ESTIMATE_EVERY`.
+                // settling, under a second), then every `estimate_every`.
                 match last_verdict {
                     None => assert!(
-                        (WINDOW..=WINDOW + 27).contains(&n),
+                        (window..=window + rate.second() as usize).contains(&n),
                         "first verdict after {n}"
                     ),
-                    Some(last) => assert_eq!(n - last, ESTIMATE_EVERY),
+                    Some(last) => assert_eq!(n - last, every),
                 }
                 last_verdict = Some(n);
 
-                let calm = calm_bits >> (n / ESTIMATE_EVERY % 8) & 1 != 0;
+                let calm = calm_bits >> (n / every % 8) & 1 != 0;
                 let reading = match verdict {
                     Ok(estimate) => {
-                        check(&estimate, 0.55..1.0 + f32::EPSILON);
-                        consensus.push(estimate.bpm_at(NOMINAL_PERIOD_US as f32), calm)
+                        check(&estimate, 0.55..1.0 + f32::EPSILON, rate);
+                        consensus.push(estimate.bpm_at(nominal), calm)
                     }
                     Err(Rejection::Faint(estimate)) => {
-                        check(&estimate, 0.45..0.6);
-                        consensus.push_faint(
-                            estimate.bpm_at(NOMINAL_PERIOD_US as f32),
-                            calm,
-                            calm_bits & 1 != 0,
-                        )
+                        check(&estimate, rate.faint..0.6, rate);
+                        consensus.push_faint(estimate.bpm_at(nominal), calm, calm_bits & 1 != 0)
                     }
                     Err(Rejection::Drifting { drift, bpm }) => {
                         assert!(drift > 0.1, "drifting by {drift}");
@@ -128,7 +126,7 @@ fn any_light_reads_as_a_heart_rate_or_not() {
                         // Either there was no peak (a NaN rate), or it was
                         // too weak, or out of range.
                         assert!(
-                            bpm.is_nan() || quality < 0.45 || !RATES.contains(&bpm),
+                            bpm.is_nan() || quality < rate.faint || !RATES.contains(&bpm),
                             "{verdict:?}"
                         );
                         consensus.reject();
@@ -148,7 +146,7 @@ fn any_light_reads_as_a_heart_rate_or_not() {
                     assert!((40..=200).contains(&bpm), "a reading of {bpm} BPM");
                 }
             }
-            if samples >= WINDOW + 27 {
+            if samples >= window + rate.second() as usize {
                 assert!(last_verdict.is_some(), "no verdict in {samples} samples");
             }
         });
@@ -165,8 +163,9 @@ fn any_polls_make_conversions_at_the_sensors_pace() {
     bolero::check!()
         .with_type::<(Vec<(u8, u16)>, u8)>()
         .for_each(|(polls, restart)| {
-            let nominal = NOMINAL_PERIOD_US as f32;
-            let mut conversions = Conversions::new(NOMINAL_PERIOD_US);
+            let rate = SAMPLE_RATES[usize::from(*restart) % SAMPLE_RATES.len()];
+            let nominal = rate.period_us as f32;
+            let mut conversions = Conversions::new(rate.period_us);
             let mut now = 0u64;
             let mut seen = Vec::new();
             let mut emitted = 0usize;

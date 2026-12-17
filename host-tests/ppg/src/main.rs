@@ -3,7 +3,13 @@
 //! `cargo run --release` prints a report across scenarios; `cargo test
 //! --release` asserts on them. `cargo run --release -- SESSIONS
 //! [--strict]` replays sessions from a field log (see
-//! `scripts/ppg_sessions.py`), `--strict` as before calm pairs.
+//! `scripts/ppg_sessions.py`), `--strict` as before calm pairs. With
+//! `--as B` (or `E`, `ESmooth`), as another timing of the sensor
+//! would have sampled them, and with `--schemes`, a table of what each
+//! timing makes of them (see `Scheme`). `cargo run --release -- --period
+//! 75000` prints the report for a sensor converting that far apart, and
+//! `--runs 2000` its last part over more runs; `-- --bench` counts what
+//! every rate makes of the bench gate's pulses.
 
 #[path = "../../../src/ppg.rs"]
 #[allow(dead_code)]
@@ -66,7 +72,16 @@ struct Scenario {
     motion: Vec<(f64, f64, f64)>,
     seconds: f64,
     seed: u64,
+    /// The rate the sensor converts at.
+    rate: &'static Rate,
+    /// The pulse's second peak, the diastolic wave: its height against
+    /// the first's, and where in the beat it's centred (see
+    /// [`pulse_shape`]).
+    second: (f64, f64),
 }
+
+/// The usual second peak: two fifths of the first, half a beat in.
+const SECOND_PEAK: (f64, f64) = (0.4, 0.5);
 
 impl Scenario {
     fn pulse(bpm: f64, seed: u64) -> Self {
@@ -81,21 +96,34 @@ impl Scenario {
             motion: Vec::new(),
             seconds: 30.0,
             seed,
+            rate: RATE,
+            second: SECOND_PEAK,
         }
     }
 }
 
 /// The pulse's shape over one beat (phase 0..1): a sharp systolic peak and
-/// a smaller, later diastolic wave after the dicrotic notch.
-fn pulse_shape(phase: f64) -> f64 {
+/// a smaller, later diastolic wave after the dicrotic notch, `second`'s
+/// height and place.
+fn pulse_shape(phase: f64, second: (f64, f64)) -> f64 {
     let g = |centre: f64, width: f64| (-((phase - centre) / width).powi(2)).exp();
-    g(0.2, 0.08) + 0.4 * g(0.5, 0.1)
+    g(0.2, 0.08) + second.0 * g(second.1, 0.1)
 }
 
 /// How far off the sensor's oscillator may be (either way).
 const OSCILLATOR_TOLERANCE: f64 = 0.05;
-/// The firmware's poll interval.
+/// The firmware's poll interval at the first rate.
 const POLL_US: u64 = 10_000;
+/// And at `rate`: what `heart`'s `Timing`s poll at, three or four times a
+/// conversion.
+fn poll_us(rate: &Rate) -> u64 {
+    match rate.period_us {
+        37_500 => POLL_US,
+        75_000 => 20_000,
+        62_500 => 15_000,
+        other => panic!("no timing converts every {other} µs"),
+    }
+}
 /// Chance that the first poll after a conversion catches the sensor
 /// mid-update and reads a mix of old and new bytes.
 const TORN_CHANCE: f64 = 0.03;
@@ -115,13 +143,13 @@ struct Poll {
 }
 
 /// Polls as the firmware would make them: the HRS3300 converts on its own
-/// oscillator (nominally every `RATE`'s period, up to 5% off),
+/// oscillator (nominally every period of the scenario's rate, up to 5% off),
 /// each result quantised and clipped to 14 bits; the firmware polls every
 /// 10 ms with some jitter, occasionally late, and occasionally reads a
 /// result mid-update.
 fn generate_with_beats(s: &Scenario) -> (Vec<Poll>, Vec<f64>) {
     let mut rng = Rng::new(s.seed);
-    let conversion_s = f64::from(RATE.period_us) / 1e6
+    let conversion_s = f64::from(s.rate.period_us) / 1e6
         * (1.0 + 2.0 * OSCILLATOR_TOLERANCE * (rng.uniform() - 0.5));
     let first_conversion_s = rng.uniform() * conversion_s;
     let drift_phase = rng.uniform() * 6.3;
@@ -158,7 +186,7 @@ fn generate_with_beats(s: &Scenario) -> (Vec<Poll>, Vec<f64>) {
             let k = beats.partition_point(|&b| b <= t).saturating_sub(1);
             let phase = (t - beats[k]) / (beats[k + 1] - beats[k]);
             // More blood, less light back.
-            v -= s.ac * pulse_shape(phase);
+            v -= s.ac * pulse_shape(phase, s.second);
         }
         for (start, duration, amplitude, wobbles, shift) in &motions {
             if t >= *start && t < start + duration {
@@ -196,7 +224,7 @@ fn generate_with_beats(s: &Scenario) -> (Vec<Poll>, Vec<f64>) {
         // up rather than overlapping).
         let t = ((at_us as f64 + late) / 1e6).max(previous_t + 0.0005);
         previous_t = t;
-        at_us += POLL_US;
+        at_us += poll_us(s.rate);
         let since_first = (t - first_conversion_s) / conversion_s;
         if since_first < 0.0 {
             continue;
@@ -260,9 +288,9 @@ struct Outcome {
 /// judges that from the accelerometer, which synthetic signals don't
 /// have); without, none does, as before calm pairs. Strong pairs count
 /// either way, as on any wrist that isn't stepping.
-fn run(polls: &[Poll], gate: impl Fn(f64) -> bool, pairs: bool) -> Outcome {
-    let mut conversions = Conversions::new(RATE.period_us);
-    let mut ppg = Ppg::new(RATE);
+fn run(rate: &'static Rate, polls: &[Poll], gate: impl Fn(f64) -> bool, pairs: bool) -> Outcome {
+    let mut conversions = Conversions::new(rate.period_us);
+    let mut ppg = Ppg::new(rate);
     let mut consensus = Consensus::new();
     let mut outcome = Outcome::default();
     for poll in polls {
@@ -312,6 +340,9 @@ struct Summary {
     with_reading: usize,
     /// Largest error of any reading, in BPM.
     worst_reading_error: f64,
+    /// Readings, and those more than 10% off the true rate.
+    readings: usize,
+    wrong_readings: usize,
     /// Time of the first reading, averaged over runs that had one.
     mean_time_to_reading: f64,
     windows: usize,
@@ -331,6 +362,8 @@ fn summarise(
         runs: 0,
         with_reading: 0,
         worst_reading_error: 0.0,
+        readings: 0,
+        wrong_readings: 0,
         mean_time_to_reading: 0.0,
         windows: 0,
         accepted_windows: 0,
@@ -343,7 +376,7 @@ fn summarise(
             ..scenario.clone()
         };
         let (polls, beats) = generate_with_beats(&scenario);
-        let outcome = run(&polls, gate, pairs);
+        let outcome = run(scenario.rate, &polls, gate, pairs);
         // Any reading at all is infinitely wrong without a pulse.
         let error = |bpm: f32, from: f64, to: f64| match scenario.bpm {
             Some(_) => (f64::from(bpm) - realised_bpm(&beats, from, to)).abs(),
@@ -364,6 +397,10 @@ fn summarise(
                 .into_iter()
                 .fold(f64::INFINITY, f64::min);
             s.worst_reading_error = s.worst_reading_error.max(error);
+            s.readings += 1;
+            if error > 0.1 * scenario.bpm.unwrap_or(0.0) {
+                s.wrong_readings += 1;
+            }
         }
         for &(t, verdict) in &outcome.windows {
             s.windows += 1;
@@ -401,7 +438,7 @@ fn print_row(name: &str, s: &Summary) {
 fn scenarios() -> Vec<(String, Scenario)> {
     let mut all = Vec::new();
     for bpm in [
-        45.0, 50.0, 60.0, 72.0, 90.0, 110.0, 130.0, 150.0, 165.0, 180.0,
+        45.0, 50.0, 60.0, 72.0, 90.0, 110.0, 130.0, 150.0, 165.0, 180.0, 190.0,
     ] {
         all.push((format!("clean {bpm}"), Scenario::pulse(bpm, 1)));
     }
@@ -448,6 +485,135 @@ fn scenarios() -> Vec<(String, Scenario)> {
         ));
     }
     all
+}
+
+/// The bench gate's pulses (see `every_rate_passes_the_bench`): every
+/// 5 BPM from 45 to 190, each with the usual pulse, one whose second
+/// peak is nearly the first's size (the shape likeliest to be read as
+/// two beats), and one with no second peak at all; each clean, and in
+/// noise of 0.3 of the pulse.
+fn bench_pulses() -> Vec<(String, Scenario)> {
+    let mut all = Vec::new();
+    for bpm in (45..=190).step_by(5) {
+        for (shape, second) in [
+            ("usual", SECOND_PEAK),
+            ("two-peaked", (0.8, 0.55)),
+            ("single", (0.0, 0.5)),
+        ] {
+            for (kind, noise) in [("clean", 8.0), ("noisy", 24.0)] {
+                all.push((
+                    format!("{kind} {shape} {bpm}"),
+                    Scenario {
+                        noise,
+                        second,
+                        ..Scenario::pulse(f64::from(bpm), 8)
+                    },
+                ));
+            }
+        }
+    }
+    all
+}
+
+/// Seeds for each of the bench's pulses: 12 of each of 180, 2,160
+/// sessions a rate. And for each of its five kinds of no pulse: 10,000
+/// runs of 300 s a rate.
+const BENCH_SEEDS: u64 = 12;
+const BENCH_GARBAGE_SEEDS: u64 = 2000;
+
+/// Readings of a noisy two-peaked pulse over 10% off at 75 and at
+/// 62.5 ms, as counted (of 1,522 and 1,801): what the bench holds them
+/// to (see `every_rate_passes_the_bench`). The first rate has 3 of
+/// 2,455.
+#[cfg(test)]
+const TWO_PEAKED: (usize, usize) = (20, 16);
+
+/// What a rate made of the bench (see `every_rate_passes_the_bench`).
+struct Bench {
+    /// Sessions with a pulse, and how many read.
+    sessions: usize,
+    read: usize,
+    /// Their readings, and the worst, as a fraction of its true rate.
+    readings: usize,
+    worst: f64,
+    /// The scenarios with a reading more than 10% off, and how many.
+    wrong: Vec<(String, usize)>,
+    /// Readings, and those over 10% off, by kind: a clean pulse's, a
+    /// noisy two-peaked one's, and any other noisy one's.
+    kinds: [(usize, usize); 3],
+    /// Runs with no pulse, and how many read anyway (from a calm pair;
+    /// the accelerometer's veto applies, as on a wrist).
+    pulseless: usize,
+    misread: usize,
+}
+
+/// Runs the bench at `rate`: the same seeds at every rate, so a count at
+/// one is comparable with the same count at another.
+fn bench_at(rate: &'static Rate) -> Bench {
+    let mut bench = Bench {
+        sessions: 0,
+        read: 0,
+        readings: 0,
+        worst: 0.0,
+        wrong: Vec::new(),
+        kinds: [(0, 0); 3],
+        pulseless: 0,
+        misread: 0,
+    };
+    for (name, scenario) in bench_pulses() {
+        let scenario = Scenario { rate, ..scenario };
+        let s = summarise(&scenario, BENCH_SEEDS, no_gate, true);
+        bench.sessions += s.runs;
+        bench.read += s.with_reading;
+        bench.readings += s.readings;
+        let bpm = scenario.bpm.expect("a pulse");
+        bench.worst = bench.worst.max(s.worst_reading_error / bpm);
+        let kind = if name.starts_with("clean") {
+            0
+        } else if name.contains("two-peaked") {
+            1
+        } else {
+            2
+        };
+        bench.kinds[kind].0 += s.readings;
+        bench.kinds[kind].1 += s.wrong_readings;
+        if s.wrong_readings > 0 {
+            bench.wrong.push((name, s.wrong_readings));
+        }
+    }
+    for (_, scenario) in garbage() {
+        let scenario = Scenario { rate, ..scenario };
+        let s = summarise(
+            &scenario,
+            BENCH_GARBAGE_SEEDS,
+            accelerometer_gate(&scenario),
+            true,
+        );
+        bench.pulseless += s.runs;
+        bench.misread += s.with_reading;
+    }
+    bench
+}
+
+/// Fisher's exact test, one-sided: the chance of `wrong` or more of
+/// `of` readings being the wrong ones, if the `wrong + others_wrong`
+/// wrong readings there were fell among these `of` and the others'
+/// `others_of` alike. Small when a rate misreads more than the rate
+/// it's compared with.
+#[cfg(test)]
+fn no_worse(wrong: usize, of: usize, others_wrong: usize, others_of: usize) -> f64 {
+    // The logarithm of a binomial coefficient, summed: the counts are a
+    // few tens of thousands.
+    let choose = |n: usize, k: usize| -> f64 {
+        (0..k)
+            .map(|i| ((n - i) as f64).ln() - ((i + 1) as f64).ln())
+            .sum()
+    };
+    let all_wrong = wrong + others_wrong;
+    let every = choose(of + others_of, all_wrong);
+    (wrong..=all_wrong.min(of))
+        .map(|here| (choose(of, here) + choose(others_of, all_wrong - here) - every).exp())
+        .sum()
 }
 
 /// Scenarios with no pulse: none should ever produce a reading.
@@ -506,7 +672,7 @@ fn garbage() -> Vec<(String, Scenario)> {
 /// What the firmware's accelerometer veto does: a window is only used if
 /// no movement overlapped it.
 fn accelerometer_gate(s: &Scenario) -> impl Fn(f64) -> bool + Copy + '_ {
-    let window_s = RATE.window as f64 * f64::from(RATE.period_us) / 1e6;
+    let window_s = s.rate.window as f64 * f64::from(s.rate.period_us) / 1e6;
     move |t| {
         s.motion
             .iter()
@@ -529,8 +695,9 @@ fn tolerance(scenario: &Scenario) -> f64 {
 /// What `heart::MOTION_LIMIT` is: movement above which the firmware
 /// doesn't trust a window (when most of its seconds are above it).
 const MOTION_LIMIT: u16 = 1500;
-/// Samples per level check in the firmware (`heart::LEVEL_CHECK_SAMPLES`):
-/// one movement reading each.
+/// Samples per level check in the firmware at the first rate (a
+/// `heart::Timing`'s `level_check_samples`): one movement reading each.
+#[cfg(test)]
 const LEVEL_CHECK_SAMPLES: usize = 27;
 /// What `heart::CALM` is: movement above which the wrist is busy.
 const CALM: u16 = 150;
@@ -542,6 +709,8 @@ const CALM: u16 = 150;
 /// after another, `asleep` if the sleep classifier said so, and
 /// `background` if the schedule started the session (older extracts never
 /// say, so replay as watched), the LED's `drive=N` (0 if not said), and
+/// `timing=A`, `B` or `E` for the arm of the LED's timing trial it was
+/// recorded at (see `heart_trial`),
 /// `brighter` if the segment carries on the one before it with a brighter
 /// LED (which sessions did up to 0.11.3-rc.2, and no longer do: the replay
 /// leaves those out), `cont` if it carries on after a level change, and `arm=dim` or `arm=bright` for an awake background
@@ -549,6 +718,7 @@ const CALM: u16 = 150;
 /// `heart_schedule`'s "The LED's drive"), with its
 /// `round=N` of tries (logs after 0.10.0-rc.3), and `steps=N` if steps
 /// were counted while it ran.
+#[derive(Clone)]
 struct Recorded {
     start: String,
     reference: f32,
@@ -567,6 +737,39 @@ struct Recorded {
     round: Option<u16>,
     /// Steps counted while it ran (0 if not said).
     steps: u32,
+    /// The arm of the timing trial it was recorded at (`timing=B`), in a
+    /// logging build after 0.12.3-rc.3 (see `heart_trial`).
+    timing: Option<Scheme>,
+    /// The rate its samples came at: the one whose nominal period is
+    /// nearest the recorded one.
+    rate: &'static Rate,
+    /// Samples per movement reading, as a fraction: a level check's, as
+    /// recorded (`rate.second()`), or what's left of them once thinned
+    /// out to a slower rate (see [`Scheme::of`]).
+    check: (usize, usize),
+}
+
+impl Recorded {
+    /// Movement readings by the time sample `i` is in.
+    fn checks(&self, i: usize) -> usize {
+        ((i + 1) * self.check.1 / self.check.0).min(self.movement.len())
+    }
+
+    /// Samples by the `checks`th movement reading.
+    fn samples_by(&self, checks: usize) -> usize {
+        (checks * self.check.0).div_ceil(self.check.1)
+    }
+}
+
+/// The rate whose nominal period is nearest `period_us`.
+fn rate_at(period_us: f32) -> &'static Rate {
+    [&Rate::HZ_27, &Rate::HZ_13, &Rate::HZ_16]
+        .into_iter()
+        .min_by(|a, b| {
+            let off = |r: &Rate| (r.period_us as f32 - period_us).abs();
+            off(a).total_cmp(&off(b))
+        })
+        .expect("there are rates")
 }
 
 fn parse_sessions(text: &str) -> Vec<Recorded> {
@@ -578,7 +781,10 @@ fn parse_sessions(text: &str) -> Vec<Recorded> {
             let mut fields = signal.split_whitespace();
             let mut next = || fields.next().expect("session line has its header");
             let (start, reference, period, outcome) = (next(), next(), next(), next());
+            let rate = rate_at(number(period));
             Recorded {
+                rate,
+                check: (rate.second() as usize, 1),
                 start: start.into(),
                 reference: number(reference),
                 period: number(period),
@@ -608,6 +814,10 @@ fn parse_sessions(text: &str) -> Vec<Recorded> {
                     .split_whitespace()
                     .find_map(|f| f.strip_prefix("steps="))
                     .map_or(0, |n| n.parse().expect("a step count")),
+                timing: sleep
+                    .split_whitespace()
+                    .find_map(|f| f.strip_prefix("timing="))
+                    .map(|arm| Scheme::named(arm).expect("an arm of the timing trial")),
             }
         })
         .collect()
@@ -625,13 +835,13 @@ enum Verdict {
 /// firmware would have judged it, and whether the wrist was calm (at most
 /// `CALM`) through it.
 fn windows(session: &Recorded) -> Vec<(usize, Verdict, bool)> {
-    let mut ppg = Ppg::new(RATE);
+    let mut ppg = Ppg::new(session.rate);
     let mut verdicts = Vec::new();
     for (i, &sample) in session.samples.iter().enumerate() {
         let Some(verdict) = ppg.push(sample) else {
             continue;
         };
-        let checks = ((i + 1) / LEVEL_CHECK_SAMPLES).min(session.movement.len());
+        let checks = session.checks(i);
         let recent = &session.movement[checks.saturating_sub(8)..checks];
         let moving = recent.iter().filter(|&&m| m > MOTION_LIMIT).count();
         // Older extracts have no movement: not calm, to be safe.
@@ -673,7 +883,7 @@ const SESSION_LIMIT: f32 = 30.0;
 /// which a segment doesn't know, so those run on, as they did.
 fn gives_up(session: &Recorded, windows: &[(usize, Verdict, bool)]) -> Option<usize> {
     let checks = usize::from(heart_schedule::HOPELESS_CHECKS);
-    let end = checks * LEVEL_CHECK_SAMPLES;
+    let end = session.samples_by(checks);
     if !session.background
         || session.asleep
         || session.cont
@@ -712,9 +922,7 @@ fn light(session: &Recorded, windows: &[(usize, Verdict, bool)]) -> Light {
     // The first second holds the LED's warm-up.
     let pulse = median(
         samples
-            .as_chunks::<LEVEL_CHECK_SAMPLES>()
-            .0
-            .iter()
+            .chunks_exact(session.samples_by(1))
             .skip(1)
             .map(|second| {
                 let mean = second.iter().sum::<u32>() as f32 / second.len() as f32;
@@ -777,6 +985,232 @@ fn reading(
     }
     None
 }
+
+// ==============================================================================
+// Other timings of the sensor, from sessions recorded at the first
+// ==============================================================================
+
+/// A way to time the sensor that lights the LED for less of each second
+/// than the 25 ms of every 37.5 that every session so far was recorded
+/// at (see `heart`'s `Timing`), and what such a session would have looked
+/// like at it, as near as its samples can say.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Scheme {
+    /// As recorded: 14 bits (25 ms) every 37.5 ms.
+    A,
+    /// 14 bits every 75 ms: every other sample. Exact: the sensor would
+    /// have made those very conversions, and slept through the others.
+    B,
+    /// 13 bits (12.5 ms) every 62.5 ms. Samples 62.5 ms apart aren't in
+    /// a recording whose own are 37.5 ms apart, so each is the recorded
+    /// one nearest its time: up to 12.5 ms early or late, a jitter the
+    /// real sensor wouldn't have. Halved, as half the conversion's
+    /// counts are; that's the counts' coarseness, but not their noise,
+    /// which half the light would leave larger beside the pulse.
+    E,
+    /// `E` again, by interpolating between the two recorded samples
+    /// either side of each time instead: no jitter, but two conversions'
+    /// noise averaged at two times in three, which the real sensor
+    /// wouldn't do. Between this and `E` is where the real one should
+    /// be, but for its noise.
+    ESmooth,
+}
+
+impl Scheme {
+    const ALL: [Self; 4] = [Self::A, Self::B, Self::E, Self::ESmooth];
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| format!("{s:?}").eq_ignore_ascii_case(name))
+    }
+
+    /// The LED's share of the time the sensor is on: the conversion's of
+    /// the period.
+    fn lit(self) -> f32 {
+        match self {
+            Self::A => 25.0 / 37.5,
+            Self::B => 25.0 / 75.0,
+            Self::E | Self::ESmooth => 12.5 / 62.5,
+        }
+    }
+
+    /// `session`, recorded at the first rate, as this scheme would have
+    /// sampled it.
+    fn of(self, session: &Recorded) -> Recorded {
+        assert_eq!(session.rate.period_us, Rate::HZ_27.period_us);
+        let s = &session.samples;
+        // Recorded samples per new one, as a fraction: 2, or 62.5 ms over
+        // 37.5, 5/3.
+        let (rate, (up, down)) = match self {
+            Self::A => (&Rate::HZ_27, (1, 1)),
+            Self::B => (&Rate::HZ_13, (2, 1)),
+            Self::E | Self::ESmooth => (&Rate::HZ_16, (5, 3)),
+        };
+        let samples = (0..)
+            .map(|k| {
+                let at = k * up;
+                let (before, nearest) = (at / down, (at + down / 2) / down);
+                Some(match self {
+                    Self::A | Self::B => *s.get(nearest)?,
+                    Self::E => *s.get(nearest)? / 2,
+                    Self::ESmooth => {
+                        let part = (at % down) as u32;
+                        let (a, b) = (*s.get(before)?, *s.get(before + 1).or(s.get(before))?);
+                        (a * (down as u32 - part) + b * part) / (2 * down as u32)
+                    }
+                })
+            })
+            .map_while(|sample| sample)
+            .collect();
+        Recorded {
+            start: session.start.clone(),
+            outcome: session.outcome.clone(),
+            samples,
+            movement: session.movement.clone(),
+            period: session.period * up as f32 / down as f32,
+            rate,
+            check: (session.check.0 * down, session.check.1 * up),
+            ..*session
+        }
+    }
+}
+
+/// What the firmware would now make of a session: its reading, and how
+/// long the sensor was on for it, in seconds (see [`replay`]).
+fn judged(session: &Recorded, strict: bool) -> (Option<(u8, f32)>, f32) {
+    let mut length = session.samples.len() as f32 * session.period / 1e6;
+    if session.background {
+        length = length.min(SESSION_LIMIT);
+    }
+    let windows = windows(session);
+    if let Some(end) = gives_up(session, &windows) {
+        length = length.min(end as f32 * session.period / 1e6);
+    }
+    let reading = reading(session, &windows, length, strict);
+    (reading, 0.5 + reading.map_or(length, |(_, at)| at))
+}
+
+/// Replays sessions recorded at the first rate as each [`Scheme`] would
+/// have sampled them, and prints what each makes of them beside what the
+/// first does: the control, on the same wrists at the same moments.
+///
+/// A recording ends where the firmware that made it stopped: at its
+/// reading, mostly. A scheme that would have read a window later than
+/// the recording did has no such window to read, so its count of
+/// readings is a lower bound, and `cut` says how loose: the sessions it
+/// didn't read whose recording ended within 4 s of the control's reading
+/// (two more windows).
+fn schemes(path: &str, strict: bool) {
+    let text = std::fs::read_to_string(path).expect("readable sessions file");
+    let mut skipping = false;
+    let sessions: Vec<Recorded> = parse_sessions(&text)
+        .into_iter()
+        .filter(|session| {
+            // As `replay` leaves out.
+            skipping = session.brighter || (session.cont && skipping);
+            !skipping && session.rate.period_us == Rate::HZ_27.period_us
+        })
+        .collect();
+    let control: Vec<_> = sessions.iter().map(|s| judged(s, strict)).collect();
+    println!(
+        "{} segments; `both`: read by the scheme and the control; `gained`, `lost`: by one only",
+        sessions.len()
+    );
+    println!(
+        "scheme   read      both gained lost (cut) | at s | on s   lit s  lit s/read | \
+         vs control: MAE  >5 off | vs reference: n  MAE  >8 off"
+    );
+    let mut rows = Vec::new();
+    for scheme in Scheme::ALL {
+        let (mut read, mut both, mut gained, mut lost, mut cut) = (0, 0, 0, 0, 0);
+        let (mut at_sum, mut on) = (0.0f32, 0.0f32);
+        let (mut apart, mut far) = (0.0f32, 0);
+        let (mut referenced, mut error, mut wrong) = (0, 0.0f32, 0);
+        // By the control's rate, in bands: sessions it read, those the
+        // scheme read too, how far apart, and how many by over 10%.
+        let mut bands = [(0, 0, 0.0f32, 0); BANDS.len()];
+        for (session, (control, _)) in sessions.iter().zip(&control) {
+            let recorded = session.samples.len() as f32 * session.period / 1e6;
+            let (reading, lit) = judged(&scheme.of(session), strict);
+            on += lit;
+            if let Some((theirs, _)) = control {
+                let band = &mut bands[BANDS.iter().rposition(|&b| *theirs >= b).unwrap_or(0)];
+                band.0 += 1;
+                if let Some((bpm, _)) = reading {
+                    let off = (f32::from(bpm) - f32::from(*theirs)).abs();
+                    band.1 += 1;
+                    band.2 += off;
+                    band.3 += usize::from(off > f32::from(*theirs) / 10.0);
+                }
+            }
+            match (reading, control) {
+                (Some((bpm, at)), control) => {
+                    read += 1;
+                    at_sum += at;
+                    if let Some((theirs, _)) = control {
+                        both += 1;
+                        let off = (f32::from(bpm) - f32::from(*theirs)).abs();
+                        apart += off;
+                        far += usize::from(off > 5.0);
+                    } else {
+                        gained += 1;
+                    }
+                    if session.reference > 0.0 {
+                        let off = (f32::from(bpm) - session.reference).abs();
+                        referenced += 1;
+                        error += off;
+                        wrong += usize::from(off > 8.0);
+                    }
+                }
+                (None, Some((_, at))) => {
+                    lost += 1;
+                    cut += usize::from(recorded < at + 4.0);
+                }
+                (None, None) => {}
+            }
+        }
+        let lit = on * scheme.lit();
+        println!(
+            "{:8} {read:4} {:3.0}% {both:5} {gained:6} {lost:4} ({cut:3}) | {:4.1} | {on:6.0} {lit:6.0} {:6.1} | \
+             {:15.1} {far:7} | {referenced:15} {:4.1} {wrong:7}",
+            format!("{scheme:?}"),
+            read as f32 * 100.0 / sessions.len().max(1) as f32,
+            at_sum / read.max(1) as f32,
+            lit / read.max(1) as f32,
+            apart / both.max(1) as f32,
+            error / referenced.max(1) as f32,
+        );
+        if scheme != Scheme::A {
+            rows.push(format!(
+                "{:8} {}",
+                format!("{scheme:?}"),
+                bands
+                    .iter()
+                    .map(|(all, both, apart, far)| format!(
+                        "{both:4}/{all:<4} {:4.1} {far:3}",
+                        apart / (*both).max(1) as f32
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ));
+        }
+    }
+    println!(
+        "by the control's rate: read/of the control's, MAE, over 10% off\n         {}",
+        BANDS
+            .iter()
+            .map(|b| format!("{:<18}", format!("from {b} BPM")))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    for row in rows {
+        println!("{row}");
+    }
+}
+
+/// Where the bands of [`schemes`]' second table start, in BPM.
+const BANDS: [u8; 5] = [0, 60, 90, 110, 130];
 
 /// One arm of the LED experiment (0.10 to 0.12.3-rc.3; see
 /// `heart_schedule`'s "The LED's drive"), over a
@@ -865,7 +1299,7 @@ impl Arm {
 /// (`brighter`, up to 0.11.3-rc.2), and any that carried on from one, are
 /// left out, readings, LED time and all: sessions end where those began
 /// now.
-fn replay(path: &str, strict: bool) {
+fn replay(path: &str, strict: bool, scheme: Option<Scheme>) {
     let text = std::fs::read_to_string(path).expect("readable sessions file");
     let (mut sessions, mut read, mut referenced) = (0, 0, 0);
     let (mut error, mut wrong, mut read_at, mut led) = (0.0, 0, 0.0, 0.0);
@@ -874,14 +1308,18 @@ fn replay(path: &str, strict: bool) {
     let (mut brighter, mut skipping) = (0, false);
     // The LED experiment's arms: dim, bright.
     let mut arms = [Arm::default(), Arm::default()];
+    // The timing trial's, in `Scheme::ALL`'s order: sessions, those read
+    // in the replay and as recorded, and the seconds the sensor was on.
+    let mut timed = [(0usize, 0usize, 0usize, 0.0f32); Scheme::ALL.len()];
     for session in parse_sessions(&text) {
-        let seconds = |i: usize| i as f32 * session.period / 1e6;
         if session.brighter || (session.cont && skipping) {
             brighter += usize::from(session.brighter);
             skipping = true;
             continue;
         }
         skipping = false;
+        let session = scheme.map_or_else(|| session.clone(), |scheme| scheme.of(&session));
+        let seconds = |i: usize| i as f32 * session.period / 1e6;
         let mut length = seconds(session.samples.len());
         if session.background {
             // A logging build's longer arm (0.11.0 to 0.11.3-rc.2) recorded
@@ -933,6 +1371,13 @@ fn replay(path: &str, strict: bool) {
         // second before the first sample.
         let lit_for = 0.5 + reading.map_or(length, |(_, at)| at);
         led += lit_for;
+        if let Some(arm) = session.timing {
+            let timed = &mut timed[Scheme::ALL.iter().position(|&s| s == arm).expect("listed")];
+            timed.0 += usize::from(!session.cont);
+            timed.1 += usize::from(reading.is_some());
+            timed.2 += usize::from(session.outcome.parse::<u8>().is_ok());
+            timed.3 += lit_for;
+        }
         if let Some(bright) = session.bright {
             let arm = &mut arms[usize::from(bright)];
             if !session.cont {
@@ -1000,28 +1445,91 @@ fn replay(path: &str, strict: bool) {
         arms[0].print("dim");
         arms[1].print("bright");
     }
+    if timed.iter().any(|arm| arm.0 > 0) {
+        // Sessions as each block's draw timed them (see `heart_trial`):
+        // not the same moments, so only many blocks compare.
+        println!("LED timing trial, by arm:");
+        for (scheme, (sessions, read, recorded, on)) in Scheme::ALL.into_iter().zip(timed) {
+            if sessions > 0 {
+                let lit = on * scheme.lit();
+                println!(
+                    "  {scheme:?} {sessions:4} sessions, {read:4} read ({recorded} recorded), \
+                     sensor on {on:.0} s, LED lit {lit:.0} s, {:.1} lit s a reading",
+                    lit / read.max(1) as f32
+                );
+            }
+        }
+    }
 }
 
 fn main() {
-    if let Some(path) = std::env::args().nth(1) {
-        return replay(
-            &path,
-            std::env::args().nth(2).as_deref() == Some("--strict"),
-        );
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let option = |name: &str| {
+        let at = args.iter().position(|a| a == name)?;
+        Some(args.get(at + 1).expect("the option's value").as_str())
+    };
+    // `--period MICROSECONDS`: the report below at another rate's nominal
+    // period (75000 or 62500). `--runs N`: its last part over that many
+    // runs a scenario instead of 200, as counts of 2 to 4 say little.
+    let rate = option("--period").map(|us| rate_at(us.parse().expect("a period in µs")));
+    let runs = option("--runs").map_or(200, |n| n.parse().expect("a number of runs"));
+    if let Some(path) = args.first().filter(|a| !a.starts_with("--")) {
+        let strict = args.iter().any(|a| a == "--strict");
+        if args.iter().any(|a| a == "--schemes") {
+            return schemes(path, strict);
+        }
+        let scheme =
+            option("--as").map(|name| Scheme::named(name).expect("a scheme: A, B, E or ESmooth"));
+        return replay(path, strict, scheme);
     }
+    // `--bench`: the bench gate's counts at every rate (see
+    // `every_rate_passes_the_bench`).
+    if args.iter().any(|a| a == "--bench") {
+        for rate in [&Rate::HZ_27, &Rate::HZ_13, &Rate::HZ_16] {
+            let b = bench_at(rate);
+            println!(
+                "{} µs: {} of {} sessions read, {} readings, the worst {:.1}% off, {} over 10% off \
+                 (clean {}/{}, noisy two-peaked {}/{}, other noisy {}/{}); \
+                 {} of {} runs with no pulse read",
+                rate.period_us,
+                b.read,
+                b.sessions,
+                b.readings,
+                b.worst * 100.0,
+                b.wrong.iter().map(|(_, n)| n).sum::<usize>(),
+                b.kinds[0].1,
+                b.kinds[0].0,
+                b.kinds[1].1,
+                b.kinds[1].0,
+                b.kinds[2].1,
+                b.kinds[2].0,
+                b.misread,
+                b.pulseless
+            );
+            for (name, wrong) in b.wrong {
+                println!("  {name}: {wrong} over 10% off");
+            }
+        }
+        return;
+    }
+    let rate = rate.unwrap_or(RATE);
+    let at_rate = |all: Vec<(String, Scenario)>| {
+        all.into_iter()
+            .map(move |(name, scenario)| (name, Scenario { rate, ..scenario }))
+    };
     println!("== pulses (20 seeds each; readings within a 30 s session, 40 s with motion) ==");
-    for (name, scenario) in scenarios() {
+    for (name, scenario) in at_rate(scenarios()) {
         print_row(&name, &summarise(&scenario, 20, no_gate, true));
     }
     println!("== no pulse (20 seeds each, 300 s), three windows must agree ==");
-    for (name, scenario) in garbage() {
+    for (name, scenario) in at_rate(garbage()) {
         print_row(&name, &summarise(&scenario, 20, no_gate, false));
     }
-    println!("== no pulse, calm pairs, with the accelerometer veto (200 seeds) ==");
-    for (name, scenario) in garbage() {
+    println!("== no pulse, calm pairs, with the accelerometer veto ({runs} seeds) ==");
+    for (name, scenario) in at_rate(garbage()) {
         print_row(
             &name,
-            &summarise(&scenario, 200, accelerometer_gate(&scenario), true),
+            &summarise(&scenario, runs, accelerometer_gate(&scenario), true),
         );
     }
 }
@@ -1097,6 +1605,201 @@ mod tests {
         }
     }
 
+    /// The bench gate for a slower rate: no arm
+    /// of the LED's trial ships unless its rate passes. Of pulses from 45
+    /// to 190 BPM, clean and not, no reading is over 10% off, and most
+    /// sessions get one.
+    ///
+    /// Fewer than at the first rate where the pulse is fast or noisy:
+    /// the noise is each sample's, so half the samples leave more of it
+    /// beside the pulse (a noisy 120 BPM has 57 of 230 windows accepted
+    /// at 75 ms, where the first rate has 171 of 225), and what a fast,
+    /// sharp pulse folds back is noise to the autocorrelation too. And
+    /// less finely: a fast pulse's beat is 4 to 5 samples, and its peak
+    /// is pulled by what folded (see `ppg`'s `FOLDING_SAMPLES`), so its
+    /// readings are up to 5% off where the first rate's are within 3%.
+    #[test]
+    fn slower_rates_pass_the_bench() {
+        for rate in [&Rate::HZ_13, &Rate::HZ_16] {
+            for (name, scenario) in scenarios() {
+                let scenario = Scenario { rate, ..scenario };
+                let bpm = scenario.bpm.expect("a pulse");
+                let s = summarise(&scenario, SEEDS, no_gate, true);
+                let at = rate.period_us;
+                assert!(
+                    s.worst_reading_error <= bpm * 0.1,
+                    "{name} at {at} µs: a reading was {:.1} BPM off",
+                    s.worst_reading_error
+                );
+                let hard = name.starts_with("noisy") || name.starts_with("weak");
+                let required = match (hard, bpm > 150.0) {
+                    (true, true) => SEEDS as usize / 4,
+                    (true, false) | (false, true) => SEEDS as usize * 7 / 10,
+                    (false, false) => SEEDS as usize * 9 / 10,
+                };
+                assert!(
+                    s.with_reading >= required,
+                    "{name} at {at} µs: only {}/{} sessions got a reading",
+                    s.with_reading,
+                    s.runs
+                );
+            }
+        }
+    }
+
+    /// The gate itself, counted (the two tests around this one are its
+    /// quicker, coarser halves): 2,160 seeded sessions a rate, of pulses
+    /// every 5 BPM from 45 to 190 in three shapes, clean and noisy, and
+    /// 10,000 seeded runs of 300 s with no pulse. What's held here:
+    ///
+    /// - no reading of a clean pulse is more than 10% off, at any rate;
+    /// - a slower rate's readings of noisy pulses with the usual shape,
+    ///   or with one peak, aren't more often over 10% off than the
+    ///   first rate's, by Fisher's exact test, one-sided, at 5%. Not
+    ///   "none": the first rate, which every watch has run, has some
+    ///   (fast pulses in noise, read at half);
+    /// - no more of its runs with no pulse read than the first rate's;
+    /// - and four sessions in five read.
+    ///
+    /// **What isn't held: a noisy pulse with two peaks nearly alike.**
+    /// The slower rates read some of those at twice their rate, as
+    /// `ppg`'s `MISSING_FUNDAMENTAL` explains, where the first rate
+    /// doesn't: see the counts asserted below, which are a ceiling to
+    /// keep them from growing, not a pass.
+    ///
+    /// The readings are several to a session, so not independent, which
+    /// makes the test stricter on a rate whose misreadings come in runs.
+    ///
+    /// Not in a debug build, where it takes many minutes (CI runs
+    /// `--release`, where it takes 20 s).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow unoptimised")]
+    fn every_rate_passes_the_bench() {
+        let first = bench_at(RATE);
+        assert_eq!(first.sessions as u64, 180 * BENCH_SEEDS);
+        assert!(first.sessions >= 2000 && first.pulseless >= 10_000);
+        assert_eq!(first.kinds[0].1, 0, "{:?}", first.wrong);
+        for (rate, two_peaked) in [(&Rate::HZ_13, TWO_PEAKED.0), (&Rate::HZ_16, TWO_PEAKED.1)] {
+            let at = rate.period_us;
+            let b = bench_at(rate);
+            let [clean, twin, other] = b.kinds;
+            assert_eq!(clean.1, 0, "at {at} µs: {:?}", b.wrong);
+            let p = no_worse(other.1, other.0, first.kinds[2].1, first.kinds[2].0);
+            assert!(
+                p >= 0.05,
+                "at {at} µs: {} of {} noisy readings over 10% off, to {} of {} (p = {p:.3}): {:?}",
+                other.1,
+                other.0,
+                first.kinds[2].1,
+                first.kinds[2].0,
+                b.wrong
+            );
+            assert!(
+                twin.1 <= two_peaked,
+                "at {at} µs: {} of {} readings of a noisy two-peaked pulse over 10% off",
+                twin.1,
+                twin.0
+            );
+            assert!(
+                b.misread <= first.misread,
+                "at {at} µs: {} runs read no pulse, to the first rate's {}",
+                b.misread,
+                first.misread
+            );
+            assert!(b.read * 5 >= b.sessions * 4, "at {at} µs: {} read", b.read);
+        }
+    }
+
+    /// Fisher's test, on tables small enough to check by hand.
+    #[test]
+    fn the_exact_test_is_exact() {
+        // 1 wrong of 2 against 0 of 2: the one wrong reading is among
+        // these two half the time.
+        assert!((no_worse(1, 2, 0, 2) - 0.5).abs() < 1e-12);
+        // 2 of 2 against 0 of 2: one way in six.
+        assert!((no_worse(2, 2, 0, 2) - 1.0 / 6.0).abs() < 1e-12);
+        // Nothing wrong anywhere is no evidence of anything.
+        assert!((no_worse(0, 100, 0, 100) - 1.0).abs() < 1e-12);
+        assert!(no_worse(12, 14_964, 6, 18_147) > 0.05);
+        assert!(no_worse(24, 14_850, 6, 18_147) < 0.001);
+        // And the other way: fewer wrong than the others is no evidence.
+        assert!(no_worse(1, 10_000, 9, 10_000) > 0.99);
+    }
+
+    /// The gate's other half: where there's no pulse, a slower rate
+    /// reads no more often than the first. Never from three windows, and
+    /// from a calm pair (see `garbage_rarely_pairs_on_a_calm_wrist`) in
+    /// no more runs than the first rate's, of 1,000 of each scenario: 20
+    /// at 37.5 ms, 12 at 75 ms and 10 at 62.5 ms. That many runs, and in
+    /// all rather than scenario by scenario, as counts of 2 to 4 in 200
+    /// say little. It's each rate's `faint` that holds them there (see
+    /// `ppg::Rate`): at the first rate's, the slower read three to five
+    /// times as often.
+    #[test]
+    fn slower_rates_read_garbage_no_more_often() {
+        let paired = |rate: &'static Rate| -> usize {
+            garbage()
+                .into_iter()
+                .map(|(_, scenario)| {
+                    let scenario = Scenario { rate, ..scenario };
+                    summarise(&scenario, 1000, accelerometer_gate(&scenario), true).with_reading
+                })
+                .sum()
+        };
+        let first = paired(RATE);
+        for rate in [&Rate::HZ_13, &Rate::HZ_16] {
+            let at = rate.period_us;
+            for (name, scenario) in garbage() {
+                let scenario = Scenario { rate, ..scenario };
+                let s = summarise(&scenario, SEEDS, accelerometer_gate(&scenario), false);
+                assert_eq!(s.with_reading, 0, "{name} at {at} µs: read no pulse");
+                let s = summarise(&scenario, SEEDS, no_gate, false);
+                assert_eq!(
+                    s.with_reading, 0,
+                    "{name} at {at} µs: read without the veto"
+                );
+            }
+            let theirs = paired(rate);
+            assert!(
+                theirs <= first,
+                "at {at} µs: {theirs} runs read no pulse, to the first rate's {first}"
+            );
+        }
+    }
+
+    /// A session recorded at the first rate, sampled as each scheme
+    /// would have: as many samples as its period fits, the rate and the
+    /// movement's pace to match, and `E`'s counts halved.
+    #[test]
+    fn schemes_thin_a_session_out() {
+        let session = Recorded {
+            samples: (0..270).map(|i| 3000 + 2 * i).collect(),
+            movement: vec![0; 10],
+            ..parse_sessions("1 70 37000.0 none 0 | 0 | background").remove(0)
+        };
+        let of = |scheme: Scheme| scheme.of(&session);
+        assert_eq!(of(Scheme::A).samples, session.samples);
+        assert_eq!(of(Scheme::B).samples[..3], [3000, 3004, 3008]);
+        assert_eq!(of(Scheme::B).samples.len(), 135);
+        // Every 5/3 samples: at 0, 1.67, 3.33 and 5, and half the counts.
+        assert_eq!(of(Scheme::E).samples[..4], [1500, 1502, 1503, 1505]);
+        assert_eq!(of(Scheme::ESmooth).samples[..4], [1500, 1501, 1503, 1505]);
+        assert_eq!(of(Scheme::E).samples.len(), 162);
+        for scheme in Scheme::ALL {
+            let thinned = of(scheme);
+            let seconds = |s: &Recorded| s.samples.len() as f32 * s.period / 1e6;
+            assert!((seconds(&thinned) - seconds(&session)).abs() < 0.11);
+            // Ten movement readings in all (short of a sample), six by
+            // three fifths of the way.
+            let length = thinned.samples.len();
+            assert_eq!(thinned.checks(length * 3 / 5), 6, "{scheme:?}");
+            assert!(thinned.samples_by(10).abs_diff(length) <= 1, "{scheme:?}");
+        }
+        assert_eq!(of(Scheme::B).rate.period_us, 75_000);
+        assert_eq!(of(Scheme::E).rate.period_us, 62_500);
+        assert_eq!(of(Scheme::E).period, 37_000.0 * 5.0 / 3.0);
+    }
+
     /// Everything except sustained motion is rejected even without the
     /// accelerometer.
     #[test]
@@ -1120,7 +1823,7 @@ mod tests {
                 conversion: 0,
             })
             .collect();
-        let outcome = run(&polls, no_gate, true);
+        let outcome = run(RATE, &polls, no_gate, true);
         assert!(!outcome.windows.is_empty());
         assert!(
             outcome
@@ -1152,7 +1855,7 @@ mod tests {
                     ..scenario.clone()
                 };
                 let (polls, beats) = generate_with_beats(&scenario);
-                for (t, verdict) in run(&polls, no_gate, true).windows {
+                for (t, verdict) in run(RATE, &polls, no_gate, true).windows {
                     // The window ending at `t` covers the 8 s before it.
                     let overlap = t.min(start + duration) - (t - 8.0).max(start);
                     if overlap <= 0.0 {
@@ -1193,7 +1896,7 @@ mod tests {
             let mut rng = Rng::new(scenario.seed);
             let truth = f64::from(RATE.period_us)
                 * (1.0 + 2.0 * OSCILLATOR_TOLERANCE * (rng.uniform() - 0.5));
-            let measured = f64::from(run(&generate(&scenario), no_gate, true).period_us);
+            let measured = f64::from(run(RATE, &generate(&scenario), no_gate, true).period_us);
             assert!(
                 (measured - truth).abs() / truth < 0.002,
                 "seed {seed}: measured {measured:.0} µs, truth {truth:.0} µs"
@@ -1608,7 +2311,7 @@ mod tests {
                     hrv: 0.01,
                     ..Scenario::pulse(bpm, 10)
                 };
-                let outcome = run(&generate(&scenario), no_gate, true);
+                let outcome = run(RATE, &generate(&scenario), no_gate, true);
                 for &(_, reading) in &outcome.readings {
                     assert!(
                         (40..=200).contains(&reading),

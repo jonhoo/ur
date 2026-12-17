@@ -127,6 +127,20 @@ pub struct Rate {
     /// right-hand neighbour must be lower).
     min_lag: usize,
     max_lag: usize,
+    /// The least correlation of a window that may count at all (see
+    /// [`MIN_FAINT_CORRELATION`], which is the first rate's).
+    ///
+    /// Higher at a slower rate, by as much as makes noise pair up no
+    /// more often than at the first. Fewer samples go into a window's
+    /// correlation, and the lowpass leaves their noise a narrower band,
+    /// so by chance alone it reaches further: at 0.45, 3,000 runs of each
+    /// of host-tests/ppg's two kinds of noise made 44 readings at 37.5 ms
+    /// a sample, 206 at 75 ms and 134 at 62.5 ms (118 and 69 with the
+    /// check for folded harmonics, which moves some of them out of
+    /// agreement). With these, 36 and 34. It costs a few of a wrist's
+    /// faint pairs: of 1,786 recorded sessions replayed at 75 ms, 983
+    /// were read at 0.45 and 975 at this.
+    pub faint: f32,
     /// `Biquad::design(HIGHPASS_HZ, true, ..)` and `(LOWPASS_HZ, false,
     /// ..)` at this rate, as the test below checks.
     highpass: Biquad,
@@ -140,8 +154,33 @@ impl Rate {
     /// (host-tests/ppg) came at this rate.
     pub const HZ_27: Self = Self::new(
         37_500,
+        MIN_FAINT_CORRELATION,
         [0x3f6b8974, 0xbfeb8974, 0x3f6b8974, 0xbfeab7c0, 0x3f58b651],
         [0x3e0640c4, 0x3e8640c4, 0x3e0640c4, 0xbf3f6f1c, 0x3e8b5fc1],
+    );
+
+    /// 14-bit conversions 50 ms apart, 75 ms a sample (~13.3 Hz): every
+    /// other sample of [`Rate::HZ_27`], to the microsecond. 180 BPM is
+    /// 4.4 samples, few enough that a sharp pulse's harmonics fold back
+    /// (see [`FOLDING_SAMPLES`]).
+    // TODO: unused until `heart` has a timing at this rate.
+    #[allow(dead_code)]
+    pub const HZ_13: Self = Self::new(
+        75_000,
+        0.48,
+        [0x3f58b18e, 0xbfd8b18e, 0x3f58b18e, 0xbfd5a873, 0x3f377551],
+        [0x3ec85d2b, 0x3f485d2b, 0x3ec85d2b, 0x3ebd32b3, 0x3e4883ea],
+    );
+
+    /// 13-bit conversions (12.5 ms) 50 ms apart, 62.5 ms a sample
+    /// (16 Hz): 180 BPM is 5.3 samples.
+    // TODO: unused until `heart` has a timing at this rate.
+    #[allow(dead_code)]
+    pub const HZ_16: Self = Self::new(
+        62_500,
+        0.47,
+        [0x3f5ecdff, 0xbfdecdff, 0x3f5ecdff, 0xbfdca4b2, 0x3f41ee98],
+        [0x3e95f619, 0x3f15f619, 0x3e95f619, 0x335bf32c, 0x3e2fb0cd],
     );
 
     /// The rate of a sample every `period_us`, with the filters'
@@ -149,7 +188,7 @@ impl Rate {
     /// rest follows from the period, each rounded down: the 2 s between
     /// estimates, the half second to settle (a quarter of that), and the
     /// lags.
-    const fn new(period_us: u32, highpass: [u32; 5], lowpass: [u32; 5]) -> Self {
+    const fn new(period_us: u32, faint: f32, highpass: [u32; 5], lowpass: [u32; 5]) -> Self {
         let estimate_every = (ESTIMATE_US / period_us) as usize;
         let window = BLOCKS * estimate_every;
         let settle = (ESTIMATE_US / 4 / period_us) as usize;
@@ -164,9 +203,12 @@ impl Rate {
         //   half (at the longest, 40 BPM, 6 s of the 8);
         // - the window has samples for each of its parts.
         assert!(window <= MAX_WINDOW && max_lag < MAX_LAGS);
-        assert!(min_lag >= 2 && min_lag < max_lag);
+        // A beat is four samples or more, for `cos_quarter`.
+        assert!(min_lag >= 4 && min_lag < max_lag);
         assert!(2 * max_lag <= window);
         assert!(PARTS <= window);
+        // A faint window is one short of an accepted one.
+        assert!(faint >= MIN_FAINT_CORRELATION && faint < MIN_CORRELATION);
         Self {
             period_us,
             window,
@@ -174,6 +216,7 @@ impl Rate {
             estimate_every,
             min_lag,
             max_lag,
+            faint,
             highpass: Biquad::from_bits(highpass),
             lowpass: Biquad::from_bits(lowpass),
         }
@@ -286,6 +329,93 @@ const MIN_FAINT_CORRELATION: f32 = 0.45;
 /// signal is then roughly inverted).
 const OCTAVE_TOLERANCE: f32 = 0.6;
 
+/// A beat of fewer samples than this may have been sampled too coarsely
+/// for the autocorrelation to tell one beat from two or three (see
+/// [`MISSING_FUNDAMENTAL`]): its fourth harmonic is above half the sample
+/// rate. [`Rate::HZ_27`] has no such beat, as 200 BPM is 8 samples there,
+/// so none of this touches it.
+///
+/// A harmonic that high doesn't vanish; it folds back to a frequency in
+/// the band that's no multiple of the pulse's. A beat later, what folded
+/// is out of step, and the correlation at one beat is low; a few beats
+/// later, where a whole number of beats is nearly a whole number of
+/// samples, it's back in step. So the highest peak is at two beats or
+/// three, with the one at a single beat too far under it for
+/// [`OCTAVE_TOLERANCE`] and pulled to one side. A simulated pulse of 165
+/// BPM and more was read at a half or a third from 75 ms samples, and a
+/// noisy one from 120 BPM (see host-tests/ppg's `Scenario`: its dip is a
+/// sixth of the beat wide, and narrows with it, which is harsher than a
+/// wrist's).
+const FOLDING_SAMPLES: f32 = 8.0;
+
+/// The highest peak is several beats rather than one if the signal has
+/// little at every longer beat that peak could be: under a part in this,
+/// at the peak's own frequency and at each of its multiples below the
+/// loudest, of its power at the loudest. The pulse's own frequency stays
+/// where it is whatever folds, and a period of two or three beats has
+/// nearly nothing at its own frequency, since no multiple of the pulse's
+/// lies there.
+///
+/// Every longer beat, not just the peak's own: a pulse with a second
+/// peak nearly the size of its first (a strong diastolic wave) has as
+/// much at twice its frequency as at its own, and when its highest
+/// correlation is at two beats, twice its frequency is the loudest of
+/// the candidates and the peak's own frequency is empty. Asked only
+/// about that one, a simulated pulse of 80 to 100 BPM with such a shape
+/// read at twice its rate, clean; its true beat, between the two, is
+/// what says no.
+///
+/// The powers are compared as they were before the band-pass, which
+/// takes more from a slow beat than from its double (see
+/// [`Biquad::gain`], and [`GAIN_FLOOR`]).
+///
+/// No factor is right for every pulse. In simulation (host-tests/ppg's
+/// bench: every 5 BPM from 45 to 190, three shapes, clean and in noise,
+/// some 15,000 readings a rate, of which the first rate has 6 over 10%
+/// off), a higher one doubles fewer two-peaked pulses in noise (36 such
+/// readings over the two slower rates at 2, 8 at 3) but halves a fast
+/// pulse whose level wanders or whose wrist moves (none of 20 sessions
+/// of each at 170 BPM at 2; most of them at 75 ms at 3). Half a
+/// workout's pulse passes for a resting one, where twice a resting one
+/// in a noisy window at least looks wrong, and a wrist's second peak is
+/// rarely that size; so 2. No clean pulse of any shape is misread at
+/// either. On a wrist it's rarely asked anything: of 3,563 recorded
+/// windows replayed at 75 ms with a correlation of 0.45 or more, 14 with
+/// a beat short enough had 1.5 times as much or more at twice their
+/// frequency.
+///
+/// TODO: a better test than a ratio of powers. One that asks for some
+/// correlation at the shorter beat (even only that it isn't negative,
+/// which halves the doubled readings and halves one noisy fast pulse in
+/// 20 sessions), and one that also weighs the
+/// frequencies between a candidate's harmonics, each traded doubled
+/// readings for halved ones much as the factor does.
+const MISSING_FUNDAMENTAL: f32 = 2.0;
+
+/// The least the band-pass is taken to have left of a frequency, when
+/// what it took is undone (see [`MISSING_FUNDAMENTAL`]): towards half
+/// the sample rate the low-pass leaves next to nothing, and dividing by
+/// that would make a pulse of whatever noise is there.
+const GAIN_FLOOR: f32 = 0.05;
+
+/// The cosine of an angle of up to a quarter turn, to within 5e-7: its
+/// series to the tenth power, whose next term is at most that.
+///
+/// Not `libm::cosf`, which is for any angle and brings 6.5 KB of flash
+/// with it to reduce one (of the 18 KB the image has to spare). The only
+/// angles asked for here are a beat's share of a turn, a sample at a
+/// time, and a beat is at least four samples (see `Rate::new`).
+fn cos_quarter(angle: f32) -> f32 {
+    debug_assert!((0.0..=core::f32::consts::FRAC_PI_2 + 1e-3).contains(&angle));
+    let square = angle * angle;
+    // Horner's rule over 1 - x²/2! + x⁴/4! - x⁶/6! + x⁸/8! - x¹⁰/10!.
+    let mut sum = -1.0 / 3_628_800.0;
+    for term in [1.0 / 40_320.0, -1.0 / 720.0, 1.0 / 24.0, -0.5, 1.0] {
+        sum = sum * square + term;
+    }
+    sum
+}
+
 /// Windows slower than this (BPM) must have a steady light level (see
 /// [`MAX_SLOW_DRIFT`]), and a wrist that kept still (see
 /// [`slow_while_busy`]).
@@ -356,6 +486,18 @@ impl Biquad {
             z1: 0.0,
             z2: 0.0,
         }
+    }
+
+    /// What the section does to the power of a frequency whose angle a
+    /// sample has the cosine `cos`: `|H|²` there. Each of its two
+    /// polynomials in `z⁻¹`, squared, is the sum below, by the cosines of
+    /// the angle and of twice it.
+    fn gain(&self, cos: f32) -> f32 {
+        let twice = 2.0 * cos * cos - 1.0;
+        let squared = |c0: f32, c1: f32, c2: f32| {
+            c0 * c0 + c1 * c1 + c2 * c2 + 2.0 * (c0 * c1 + c1 * c2) * cos + 2.0 * c0 * c2 * twice
+        };
+        squared(self.b0, self.b1, self.b2) / squared(1.0, self.a1, self.a2)
     }
 
     /// A section with coefficients `[b0, b1, b2, a1, a2]`, as their bits
@@ -658,6 +800,7 @@ impl Ppg {
         // The period is the first peak that's nearly as high as the highest
         // (see `OCTAVE_TOLERANCE`).
         let Some((period, quality)) = lags
+            .clone()
             .filter_map(peak)
             .find(|&(_, height)| height >= best * OCTAVE_TOLERANCE)
         else {
@@ -666,6 +809,56 @@ impl Ppg {
                 bpm: f32::NAN,
             });
         };
+        // Unless that's several beats, sampled too coarsely to show the
+        // one (see `FOLDING_SAMPLES`): then the highest peak is, and the
+        // signal's power says how many. The frequency with the most power
+        // among the highest peak's multiples is the pulse's, if a beat
+        // that short could be hidden and every longer one has little
+        // (see `MISSING_FUNDAMENTAL`). The peak's place, divided,
+        // is the better for it: half a lag's error is shared out.
+        let (period, quality) =
+            'beats: {
+                let (top, _) = lags
+                    .filter_map(peak)
+                    .find(|&(_, height)| height >= best)
+                    .expect("the highest peak is a peak");
+                let beat = |beats: usize| top / beats as f32;
+                // Within the lags searched, as a single beat's peak would be.
+                let multiples = || (2..).take_while(|&beats| beat(beats) >= min_lag as f32);
+                let hidden = |beats: usize| beat(beats) < FOLDING_SAMPLES;
+                if !multiples().any(hidden) {
+                    break 'beats (period, quality);
+                }
+                // The power at one frequency, by Goertzel's recurrence: one
+                // cosine, where a sum over the window would take one a sample.
+                let power = |beats: usize| {
+                    let coefficient = 2.0 * cos_quarter(core::f32::consts::TAU / beat(beats));
+                    let (mut before, mut last) = (0.0f32, 0.0f32);
+                    for sample in x.iter() {
+                        (before, last) = (last, sample + coefficient * last - before);
+                    }
+                    let seen = last * last + before * before - coefficient * last * before;
+                    // As it was before the band-pass, which is what the
+                    // pulse's shape decides: the high-pass takes more from a
+                    // slow beat than from its double.
+                    let cos = coefficient / 2.0;
+                    seen / (self.rate.highpass.gain(cos) * self.rate.lowpass.gain(cos))
+                        .max(GAIN_FLOOR)
+                };
+                // The loudest of the candidates, and the loudest of those
+                // with a longer beat than it: the peak's own frequency, and
+                // any multiple before it.
+                let (beats, most) = multiples().map(|beats| (beats, power(beats))).fold(
+                    (1, power(1)),
+                    |most, next| if next.1 > most.1 { next } else { most },
+                );
+                let longer = (1..beats).map(&power).fold(0.0, f32::max);
+                if beats > 1 && hidden(beats) && most >= longer * MISSING_FUNDAMENTAL {
+                    (beat(beats), best)
+                } else {
+                    (period, quality)
+                }
+            };
         // A peak lies within half a lag of a lag that was searched, and a
         // correlation is at most 1 (`peak` caps what its parabola makes of
         // it). Not NaN, in particular: as a rate, that would compare false
@@ -683,7 +876,7 @@ impl Ppg {
         };
         // At the nominal period: the range searched is in its lags.
         let bpm = estimate.bpm_at(self.rate.period_us as f32);
-        if quality < MIN_FAINT_CORRELATION || !(MIN_BPM..=MAX_BPM).contains(&bpm) {
+        if quality < self.rate.faint || !(MIN_BPM..=MAX_BPM).contains(&bpm) {
             return Err(Rejection::Aperiodic { quality, bpm });
         }
         if bpm < SLOW_BPM && estimate.drift > MAX_SLOW_DRIFT {
@@ -1105,6 +1298,18 @@ mod tests {
             );
         };
         cookbook(&Rate::HZ_27);
+        cookbook(&Rate::HZ_13);
+        cookbook(&Rate::HZ_16);
+    }
+
+    /// `cos_quarter` is the cosine, over the quarter turn it's asked for.
+    #[test]
+    fn the_cosine_is_the_cosine() {
+        for step in 0..=1000 {
+            let angle = core::f32::consts::FRAC_PI_2 * step as f32 / 1000.0;
+            let off = (cos_quarter(angle) - libm::cosf(angle)).abs();
+            assert!(off < 5e-7, "{off} off at {angle}");
+        }
     }
 
     /// The rate everything was tuned at keeps its numbers, which were
