@@ -12,7 +12,7 @@ publish = false
 [dependencies]
 # For the lock the pool takes: on the host, a global mutex.
 critical-section = { version = "1.2.0", features = ["std"] }
-embassy-sync = "0.8.0"
+embassy-sync = "0.9.0"
 # The pool's trait, and its size: with the features that size it as the
 # firmware's does (see the root Cargo.toml; 16 buffers is the default).
 trouble-host = { version = "0.8.0", default-features = false, features = ["peripheral", "default-packet-pool-mtu-251"] }
