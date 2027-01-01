@@ -11,7 +11,7 @@ publish = false
 [workspace]
 
 [dependencies]
-aes = "0.8.4"
+aes = "0.9.4"
 embassy-time = "0.5.1"
 
 # CI runs the host tests with `--release`; keep the arithmetic checks, and
